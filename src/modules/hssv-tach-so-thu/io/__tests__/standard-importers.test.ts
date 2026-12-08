@@ -9,6 +9,7 @@ import {
   importStandardDaChiThuLaoValidated,
   importStandardDaTrichCsskbdValidated,
   importStandardSlNamTruocValidated,
+  importStandardUnitsValidated,
 } from '../standard-importers';
 
 const SAMPLE_DON_VIS: DonVi[] = [
@@ -360,5 +361,43 @@ describe('standard-importers validated workflows', () => {
     expect(replaced).toHaveLength(3);
     expect(replaced.find((r) => r.dotPs === 3)).toBeUndefined();
     expect(replaced.find((r) => r.dotPs === 2)?.thuyetMinh).toBe('Giải trình chuyên quản cần giữ lại');
+  });
+
+  it('allows missing Mã đơn vị cũ when importing unit catalog as long as Mã đơn vị mới is present', async () => {
+    const existingCodes = new Set(['AL0001Z']);
+    const existingUsers = new Set(['cq_lan']);
+    const existingNewCodeToOld = new Map([['6001326842SN6624169', 'AL0001Z']]);
+
+    const buf = await makeBuffer([
+      ['Mã đơn vị cũ', 'Mã đơn vị mới', 'Tên đơn vị', 'User chuyên quản'],
+      ['', '6001326842SN8888888', 'Trường Mới Chỉ Có Mã Mới', 'cq_lan'], // new unit with no old code
+      ['', '6001326842SN6624169', 'Trường ĐH Tây Nguyên (cập nhật)', 'cq_lan'], // matches existing old code via new code
+      ['', '', 'Trường Thiếu Cả 2 Mã', 'cq_lan'], // missing both codes -> error
+      ['', '6001326842SN8888888', 'Trường Trùng Mã Mới', 'cq_lan'], // duplicate new code -> error
+    ]);
+
+    const res = await importStandardUnitsValidated(
+      buf,
+      existingCodes,
+      existingUsers,
+      existingNewCodeToOld
+    );
+    expect(res.fileError).toBeUndefined();
+    expect(res.validRows).toHaveLength(2);
+    expect(res.validRows[0]).toMatchObject({
+      maDonVi: '6001326842SN8888888',
+      maDonViMoi: '6001326842SN8888888',
+      tenDonVi: 'Trường Mới Chỉ Có Mã Mới',
+    });
+    expect(res.validRows[1]).toMatchObject({
+      maDonVi: 'AL0001Z',
+      maDonViMoi: '6001326842SN6624169',
+      tenDonVi: 'Trường ĐH Tây Nguyên (cập nhật)',
+    });
+    expect(res.previewRows[0]?.badge).toBe('Thêm mới');
+    expect(res.previewRows[1]?.badge).toBe('Cập nhật');
+    expect(res.previewRows[1]?.cells.maDonVi).toBe('AL0001Z');
+    expect(res.previewRows[2]?.status).toBe('error');
+    expect(res.previewRows[3]?.status).toBe('error');
   });
 });

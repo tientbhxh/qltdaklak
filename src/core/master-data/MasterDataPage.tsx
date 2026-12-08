@@ -174,10 +174,19 @@ export function MasterDataPage() {
                       const existingUsers = new Set(
                         state.accounts.map((a) => a.profile.username.toLowerCase())
                       );
+                      const existingNewCodeToOld = new Map<string, string>();
+                      for (const d of state.donVis) {
+                        const oldCode = d.maDonVi.trim().toUpperCase();
+                        const newCode = (d.maDonViMoi ?? '').trim().toUpperCase();
+                        if (newCode && oldCode) {
+                          existingNewCodeToOld.set(newCode, oldCode);
+                        }
+                      }
                       const res = await importStandardUnitsValidated(
                         buf,
                         existingCodes,
-                        existingUsers
+                        existingUsers,
+                        existingNewCodeToOld
                       );
                       setPreviewData(res);
                     } catch (err) {
@@ -523,7 +532,7 @@ export function MasterDataPage() {
       {previewData && (
         <ImportPreviewModal
           title="Kiểm tra & Xem trước Import — 1. Danh mục đơn vị"
-          subtitle="Đối chiếu 4 cột: Mã đơn vị cũ | Mã đơn vị mới | Tên đơn vị | User chuyên quản"
+          subtitle="Đối chiếu 4 cột: Mã đơn vị cũ (có thể trống nếu có mã mới) | Mã đơn vị mới | Tên đơn vị | User chuyên quản"
           columns={[
             { key: 'maDonVi', label: 'Mã đơn vị cũ' },
             { key: 'maDonViMoi', label: 'Mã đơn vị mới' },

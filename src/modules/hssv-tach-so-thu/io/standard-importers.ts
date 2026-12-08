@@ -1189,7 +1189,8 @@ export async function importStandardUnits(buffer: ArrayBuffer): Promise<Standard
 export async function importStandardUnitsValidated(
   buffer: ArrayBuffer,
   existingDonViCodes: ReadonlySet<string>,
-  existingUsernames: ReadonlySet<string>
+  existingUsernames: ReadonlySet<string>,
+  existingNewCodeToOld?: ReadonlyMap<string, string>
 ): Promise<{
   fileError?: string;
   validRows: StandardUnitImportRow[];
@@ -1227,6 +1228,7 @@ export async function importStandardUnitsValidated(
   const previewRows: ImportPreviewRow[] = [];
   const seenOldCodes = new Map<string, number>();
   const seenNewCodes = new Map<string, number>();
+  const seenResolvedKeys = new Map<string, number>();
 
   for (let r = 2; r <= ws.rowCount; r++) {
     const maCu = toStr(readCell(ws.getCell(r, 1))).toUpperCase();
@@ -1239,7 +1241,9 @@ export async function importStandardUnitsValidated(
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    if (!maCu) errors.push('Thiếu Mã đơn vị cũ');
+    if (!maCu && !maMoi) {
+      errors.push('Thiếu Mã đơn vị (cần có ít nhất Mã ĐV cũ hoặc Mã ĐV mới)');
+    }
     if (!tenDonVi) errors.push('Thiếu Tên đơn vị');
 
     if (maCu) {
@@ -1260,20 +1264,34 @@ export async function importStandardUnitsValidated(
       }
     }
 
+    const matchedOld = !maCu && maMoi ? existingNewCodeToOld?.get(maMoi) : undefined;
+    const resolvedMaDonVi = maCu || matchedOld || maMoi;
+
+    if (resolvedMaDonVi) {
+      const prevKeyRow = seenResolvedKeys.get(resolvedMaDonVi);
+      if (prevKeyRow !== undefined) {
+        if (!errors.some((msg) => msg.includes('Trùng Mã ĐV'))) {
+          errors.push(`Trùng mã định danh đơn vị với dòng ${prevKeyRow}`);
+        }
+      } else {
+        seenResolvedKeys.set(resolvedMaDonVi, r);
+      }
+    }
+
     if (chuyenQuanUsername && !existingUsernames.has(chuyenQuanUsername.toLowerCase())) {
       warnings.push('User mới (sẽ tự tạo tài khoản mặc định)');
     } else if (!chuyenQuanUsername) {
       warnings.push('Chưa gán chuyên quản');
     }
 
-    const isUpdate = Boolean(maCu && existingDonViCodes.has(maCu));
+    const isUpdate = Boolean(resolvedMaDonVi && existingDonViCodes.has(resolvedMaDonVi));
     const status: ImportPreviewRow['status'] =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
 
     previewRows.push({
       rowNum: r,
       cells: {
-        maDonVi: maCu,
+        maDonVi: maCu || matchedOld || '',
         maDonViMoi: maMoi,
         tenDonVi,
         chuyenQuanUsername,
@@ -1283,9 +1301,9 @@ export async function importStandardUnitsValidated(
       badge: errors.length === 0 ? (isUpdate ? 'Cập nhật' : 'Thêm mới') : undefined,
     });
 
-    if (errors.length === 0) {
+    if (errors.length === 0 && resolvedMaDonVi) {
       validRows.push({
-        maDonVi: maCu,
+        maDonVi: resolvedMaDonVi,
         maDonViMoi: maMoi || undefined,
         tenDonVi,
         chuyenQuanUsername,
