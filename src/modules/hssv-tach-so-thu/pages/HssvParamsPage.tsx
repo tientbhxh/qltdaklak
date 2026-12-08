@@ -12,6 +12,7 @@ import type {
   UncTypeConfig,
 } from '@core/types';
 import { computeMucDongUnitPrices } from '@modules/hssv-tach-so-thu/engine/muc-dong';
+import { validateThuLaoGroupEffectiveRange } from '@modules/hssv-tach-so-thu/engine/row-calc';
 import { useAppStore } from '@modules/hssv-tach-so-thu/store/app-store';
 
 const REASON_CATEGORY_TABS: Array<{ id: ReasonCategory; label: string }> = [
@@ -225,7 +226,7 @@ export function HssvParamsPage() {
     setTlDraft({
       groupId: `grp_${Date.now().toString(36)}`,
       tenQuyDinh: 'Quyết định mới',
-      hieuLucTuVn: '10/2026',
+      hieuLucTuVn: '',
       hieuLucDenVn: '',
       khauTruGiamHoanTra: true,
       rows: [
@@ -265,6 +266,10 @@ export function HssvParamsPage() {
       setTlError('Vui lòng nhập tên quy định.');
       return;
     }
+    if (!tlDraft.hieuLucTuVn.trim()) {
+      setTlError('Vui lòng nhập Hiệu lực từ tháng (không được bỏ trống, vd: 10/2026).');
+      return;
+    }
     const fromYm = vnDisplayToYm(tlDraft.hieuLucTuVn);
     if (!fromYm) {
       setTlError('Hiệu lực từ phải đúng định dạng tháng/năm (vd: 10/2022).');
@@ -275,6 +280,16 @@ export function HssvParamsPage() {
       : null;
     if (tlDraft.hieuLucDenVn.trim() && !toYm) {
       setTlError('Hiệu lực đến phải để trống (Hiện tại) hoặc đúng dạng tháng/năm (vd: 09/2026).');
+      return;
+    }
+    const rangeCheck = validateThuLaoGroupEffectiveRange({
+      groupId: tlDraft.groupId,
+      hieuLucTu: fromYm,
+      hieuLucDen: toYm,
+      existingRules: state.thuLaoRules,
+    });
+    if (!rangeCheck.ok) {
+      setTlError(rangeCheck.error ?? 'Khoảng thời gian hiệu lực không hợp lệ.');
       return;
     }
     if (tlDraft.rows.length === 0) {
@@ -1075,11 +1090,12 @@ export function HssvParamsPage() {
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                  Hiệu lực từ (MM/YYYY)
+                  Hiệu lực từ (MM/YYYY) <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  required
                   value={tlDraft.hieuLucTuVn}
-                  placeholder="10/2022"
+                  placeholder="vd: 10/2026"
                   onChange={(e) =>
                     setTlDraft((d) => (d ? { ...d, hieuLucTuVn: e.target.value } : null))
                   }
@@ -1115,6 +1131,21 @@ export function HssvParamsPage() {
                 <span>Thu hồi thù lao đối với phát sinh giảm hoàn trả</span>
               </label>
             </div>
+
+            {(() => {
+              const isAddingNew = !thuLaoGroups.some((g) => g.groupId === tlDraft.groupId);
+              const openPrev = thuLaoGroups.filter(
+                (g) => g.groupId !== tlDraft.groupId && !g.header.hieuLucDen
+              );
+              if (!isAddingNew || openPrev.length === 0) return null;
+              return (
+                <div className="mt-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  <strong>Lưu ý:</strong>{' '}
+                  {openPrev.map((g) => `"${g.header.tenQuyDinh}" (từ ${ymToVnDisplay(g.header.hieuLucTu)})`).join(', ')}{' '}
+                  đang để <strong>Hiệu lực đến = Hiện tại</strong>. Nếu quy định mới bắt đầu từ mốc sau đó, bạn cần bấm <strong>Sửa</strong> để điền <strong>Hiệu lực đến</strong> cho quy định cũ trước khi lưu quy định mới.
+                </div>
+              );
+            })()}
 
             <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
               <div className="mb-2 flex items-center justify-between">

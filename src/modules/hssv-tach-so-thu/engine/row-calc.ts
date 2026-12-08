@@ -19,6 +19,8 @@ export interface RowCalcOptions {
   effectiveDate: string; // YYYY-MM-DD (ưu tiên ngày UNC sớm nhất của cụm, nếu không có thì mặc định ngày đầu kỳ)
 }
 
+const YEAR_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 function toYearMonth(dateOrYm: string): string {
   const s = dateOrYm.trim();
   const ymMatch = /^(\d{4})-(\d{1,2})/.exec(s);
@@ -30,6 +32,92 @@ function toYearMonth(dateOrYm: string): string {
     return `${vnMatch[2]}-${vnMatch[1]!.padStart(2, '0')}`;
   }
   return s;
+}
+
+function formatYmVn(ym: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym);
+  return m ? `${m[2]}/${m[1]}` : ym;
+}
+
+/**
+ * Kiểm tra khoảng thời gian hiệu lực [hieuLucTu, hieuLucDen] của nhóm quy định thù lao:
+ * 1) Bắt buộc phải có `hieuLucTu` hợp lệ (không bỏ trống).
+ * 2) Nếu có `hieuLucDen`, phải >= `hieuLucTu`.
+ * 3) Không được chồng lấn lên bất kỳ nhóm quy định nào khác (kể cả quy định cũ đang để Hiện tại / null),
+ *    bắt buộc Admin sửa `Hiệu lực đến` của quy định trước đó trước khi thêm/lưu quy định mới.
+ */
+export function validateThuLaoGroupEffectiveRange(params: {
+  groupId: string;
+  hieuLucTu: string;
+  hieuLucDen: string | null;
+  existingRules: ReadonlyArray<ThuLaoRuleConfig>;
+}): { ok: boolean; error?: string } {
+  const fromYm = toYearMonth(params.hieuLucTu);
+  if (!fromYm || !YEAR_MONTH_RE.test(fromYm)) {
+    return {
+      ok: false,
+      error: 'Hiệu lực từ tháng không được bỏ trống và phải đúng định dạng tháng/năm (vd: 10/2026).',
+    };
+  }
+
+  let toYm: string | null = null;
+  if (params.hieuLucDen && params.hieuLucDen.trim()) {
+    toYm = toYearMonth(params.hieuLucDen);
+    if (!YEAR_MONTH_RE.test(toYm)) {
+      return {
+        ok: false,
+        error: 'Hiệu lực đến phải để trống (Hiện tại) hoặc đúng dạng tháng/năm (vd: 09/2026).',
+      };
+    }
+    if (toYm < fromYm) {
+      return {
+        ok: false,
+        error: 'Hiệu lực đến không được nhỏ hơn Hiệu lực từ.',
+      };
+    }
+  }
+
+  const otherGroups = new Map<
+    string,
+    { tenQuyDinh: string; fromYm: string; toYm: string | null }
+  >();
+  for (const r of params.existingRules) {
+    const gid = r.groupId ?? r.tenQuyDinh;
+    if (gid === params.groupId || otherGroups.has(gid)) continue;
+    const otherFrom = toYearMonth(r.hieuLucTu);
+    if (!YEAR_MONTH_RE.test(otherFrom)) continue;
+    const otherToRaw = r.hieuLucDen ? toYearMonth(r.hieuLucDen) : null;
+    const otherTo = otherToRaw && YEAR_MONTH_RE.test(otherToRaw) ? otherToRaw : null;
+    otherGroups.set(gid, {
+      tenQuyDinh: r.tenQuyDinh,
+      fromYm: otherFrom,
+      toYm: otherTo,
+    });
+  }
+
+  for (const other of otherGroups.values()) {
+    const overlaps =
+      (toYm === null || toYm >= other.fromYm) &&
+      (other.toYm === null || other.toYm >= fromYm);
+    if (overlaps) {
+      if (other.toYm === null) {
+        return {
+          ok: false,
+          error: `Khoảng hiệu lực bị chồng lấn với "${other.tenQuyDinh}" (đang áp dụng từ ${formatYmVn(
+            other.fromYm
+          )} đến Hiện tại). Bắt buộc phải sửa lại "Hiệu lực đến" của quy định trước đó trước khi thêm/lưu quy định mới.`,
+        };
+      }
+      return {
+        ok: false,
+        error: `Khoảng hiệu lực bị chồng lấn với "${other.tenQuyDinh}" (${formatYmVn(
+          other.fromYm
+        )} – ${formatYmVn(other.toYm)}). Vui lòng điều chỉnh khoảng thời gian hiệu lực không trùng lặp.`,
+      };
+    }
+  }
+
+  return { ok: true };
 }
 
 /**

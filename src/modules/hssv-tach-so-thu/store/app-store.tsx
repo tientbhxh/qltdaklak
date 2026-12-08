@@ -31,6 +31,7 @@ import type {
 } from '@core/types';
 import { mergeD11RecordsForUnit } from '../engine/d11-reconcile';
 import { computeMucDongUnitPrices, type CreateMucDongParams } from '../engine/muc-dong';
+import { validateThuLaoGroupEffectiveRange } from '../engine/row-calc';
 import {
   calculateUnitSummary,
   carryForwardToNextPeriod,
@@ -1429,8 +1430,15 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const upsertThuLaoGroup = useCallback(
     (groupId: string, rules: ThuLaoRuleConfig[]) => {
-      if (currentUser?.role !== 'admin') return;
+      if (currentUser?.role !== 'admin' || rules.length === 0) return;
       setState((prev) => {
+        const rangeCheck = validateThuLaoGroupEffectiveRange({
+          groupId,
+          hieuLucTu: rules[0]!.hieuLucTu,
+          hieuLucDen: rules[0]!.hieuLucDen,
+          existingRules: prev.thuLaoRules,
+        });
+        if (!rangeCheck.ok) return prev;
         const others = prev.thuLaoRules.filter(
           (r) => (r.groupId ?? r.tenQuyDinh) !== groupId
         );

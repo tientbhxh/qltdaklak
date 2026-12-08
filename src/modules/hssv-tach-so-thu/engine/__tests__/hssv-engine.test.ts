@@ -11,6 +11,7 @@ import {
   reconcileC12AtMonth,
   reconcileD11TwoWay,
   resolveEffectiveSlNamTruoc,
+  validateThuLaoGroupEffectiveRange,
 } from '../index';
 import type { DonViKyInput, EngineContext } from '../../types';
 
@@ -1116,5 +1117,92 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
       [makeUnit(kyA), makeUnit(kyB)]
     );
     expect(resCycle).toEqual([]);
+  });
+
+  it('chặn bỏ trống Hiệu lực từ và chặn chồng lấn thời gian khi thêm/sửa quy định thù lao', () => {
+    const existing: ThuLaoRuleConfig[] = [
+      {
+        id: 'tl-2222',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 1,
+        denThang: null,
+        tyLe: 0.028,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-726',
+        groupId: 'grp-qd726',
+        tenQuyDinh: 'Quyết định 726/QĐ-BHXH',
+        hieuLucTu: '2026-10',
+        hieuLucDen: null,
+        tuThang: 1,
+        denThang: null,
+        tyLe: 0.026,
+        khauTruGiamHoanTra: true,
+        nguongLechD11MoiThe: 10,
+      },
+    ];
+
+    // 1. Bỏ trống Hiệu lực từ -> chặn
+    const emptyFrom = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-new',
+      hieuLucTu: '',
+      hieuLucDen: null,
+      existingRules: existing,
+    });
+    expect(emptyFrom.ok).toBe(false);
+
+    // 2. Hiệu lực đến < Hiệu lực từ -> chặn
+    const reversed = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-new',
+      hieuLucTu: '2027-05',
+      hieuLucDen: '2027-04',
+      existingRules: existing,
+    });
+    expect(reversed.ok).toBe(false);
+
+    // 3. Thêm quy định mới khi QĐ 726 đang để Hiện tại (null) -> chặn chồng lấn
+    const overlapOpen = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-new',
+      hieuLucTu: '2027-01',
+      hieuLucDen: null,
+      existingRules: existing,
+    });
+    expect(overlapOpen.ok).toBe(false);
+    expect(overlapOpen.error).toContain('726');
+
+    // 4. Chồng lấn biên 1 tháng (QĐ 2222 kết thúc 09/2026, mới bắt đầu 09/2026) -> chặn
+    const overlapBoundary = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-new',
+      hieuLucTu: '2026-09',
+      hieuLucDen: '2026-09',
+      existingRules: [existing[0]!],
+    });
+    expect(overlapBoundary.ok).toBe(false);
+
+    // 5. Sau khi đóng hiệu lực QĐ 726 về 2026-12, thêm quy định mới từ 2027-01 -> hợp lệ
+    const closedExisting = existing.map((r) =>
+      r.groupId === 'grp-qd726' ? { ...r, hieuLucDen: '2026-12' } : r
+    );
+    const validNew = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-new',
+      hieuLucTu: '2027-01',
+      hieuLucDen: null,
+      existingRules: closedExisting,
+    });
+    expect(validNew.ok).toBe(true);
+
+    // 6. Sửa chính QĐ 726 để đóng hiệu lực về 2026-12 -> không tự báo chồng lấn với chính nó
+    const selfEdit = validateThuLaoGroupEffectiveRange({
+      groupId: 'grp-qd726',
+      hieuLucTu: '2026-10',
+      hieuLucDen: '2026-12',
+      existingRules: existing,
+    });
+    expect(selfEdit.ok).toBe(true);
   });
 });
