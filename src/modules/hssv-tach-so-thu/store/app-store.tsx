@@ -273,9 +273,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(SESSION_USER_KEY) ?? 'usr_admin';
+      const saved = localStorage.getItem(SESSION_USER_KEY);
+      if (saved) return saved;
+      return isSupabaseConfigured ? null : 'usr_admin';
     } catch {
-      return 'usr_admin';
+      return isSupabaseConfigured ? null : 'usr_admin';
     }
   });
   const currentUsernameRef = useRef<string | null>(null);

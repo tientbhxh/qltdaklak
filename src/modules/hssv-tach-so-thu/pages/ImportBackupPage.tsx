@@ -12,6 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '@core/db/supabase-client';
 import { formatCurrency, parseSmartNumber } from '@core/math/decimal';
 import type { ThousandSeparator } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
@@ -1409,29 +1410,31 @@ export function ImportBackupPage() {
                 />
               </label>
 
-              <button
-                type="button"
-                onClick={() =>
-                  askConfirm(
-                    {
-                      title: 'Khôi phục dữ liệu mẫu ban đầu',
-                      message:
-                        'Toàn bộ dữ liệu đã nhập và cấu hình hiện tại sẽ bị xóa để quay về dữ liệu mẫu demo ban đầu. Bạn có chắc chắn muốn tiếp tục?',
-                      confirmText: 'Xác nhận Reset',
-                    },
-                    () => {
-                      resetDemoData();
-                      setStatusMsg({
-                        ok: true,
-                        text: 'Đã khôi phục về dữ liệu mẫu demo ban đầu.',
-                      });
-                    }
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-              >
-                <RotateCcw className="h-4 w-4" /> Reset dữ liệu mẫu ban đầu
-              </button>
+              {!isSupabaseConfigured && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    askConfirm(
+                      {
+                        title: 'Khôi phục dữ liệu mẫu ban đầu',
+                        message:
+                          'Toàn bộ dữ liệu đã nhập và cấu hình hiện tại sẽ bị xóa để quay về dữ liệu mẫu demo ban đầu. Bạn có chắc chắn muốn tiếp tục?',
+                        confirmText: 'Xác nhận Reset',
+                      },
+                      () => {
+                        resetDemoData();
+                        setStatusMsg({
+                          ok: true,
+                          text: 'Đã khôi phục về dữ liệu mẫu demo ban đầu.',
+                        });
+                      }
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <RotateCcw className="h-4 w-4" /> Reset dữ liệu mẫu ban đầu
+                </button>
+              )}
             </>
           )}
         </div>

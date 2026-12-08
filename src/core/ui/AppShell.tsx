@@ -21,6 +21,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
+import { isSupabaseConfigured } from '@core/db/supabase-client';
 import { useAppStore } from '@modules/hssv-tach-so-thu/store/app-store';
 
 export type NavTab =
@@ -334,29 +335,31 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
           </div>
         </nav>
 
-        {/* Chế độ chạy thử Local: chuyển nhanh vai trò */}
-        <div
-          className={`border-t border-slate-200 bg-slate-50 p-3 text-xs ${
-            sidebarHidden ? 'lg:hidden' : ''
-          }`}
-        >
-          <div className="mb-1.5 font-bold text-slate-600">
-            Chế độ Test Local — Đổi nhanh user:
-          </div>
-          <select
-            value={currentUser.id}
-            onChange={(e) => switchTestUser(e.target.value)}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-800"
+        {/* Chế độ chạy thử Local (chỉ hiển thị khi không kết nối Supabase Cloud) */}
+        {!isSupabaseConfigured && (
+          <div
+            className={`border-t border-slate-200 bg-slate-50 p-3 text-xs ${
+              sidebarHidden ? 'lg:hidden' : ''
+            }`}
           >
-            {state.accounts
-              .filter((a) => a.profile.isActive)
-              .map((a) => (
-                <option key={a.profile.id} value={a.profile.id}>
-                  {a.profile.username} ({a.profile.role})
-                </option>
-              ))}
-          </select>
-        </div>
+            <div className="mb-1.5 font-bold text-slate-600">
+              Chế độ Test Local — Đổi nhanh user:
+            </div>
+            <select
+              value={currentUser.id}
+              onChange={(e) => switchTestUser(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-800"
+            >
+              {state.accounts
+                .filter((a) => a.profile.isActive)
+                .map((a) => (
+                  <option key={a.profile.id} value={a.profile.id}>
+                    {a.profile.username} ({a.profile.role})
+                  </option>
+                ))}
+            </select>
+          </div>
+        )}
       </aside>
 
       {mobileMenuOpen && (

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Lock, User } from 'lucide-react';
+import { isSupabaseConfigured } from '@core/db/supabase-client';
 import { useAppStore } from '@modules/hssv-tach-so-thu/store/app-store';
 
 export function LoginPage() {
   const { login, state } = useAppStore();
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState(() => (isSupabaseConfigured ? '' : 'admin'));
+  const [password, setPassword] = useState(() => (isSupabaseConfigured ? '' : 'admin123'));
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -87,51 +88,53 @@ export function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-          <div className="mb-1.5 font-bold text-slate-700">Tài khoản chạy thử Local:</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setUsername('admin');
-                setPassword('admin123');
-              }}
-              className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
-            >
-              <strong>admin</strong> / admin123
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUsername('lanhdao');
-                setPassword('123456');
-              }}
-              className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
-            >
-              <strong>lanhdao</strong> / 123456
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUsername('kimtoan');
-                setPassword('123456');
-              }}
-              className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
-            >
-              <strong>kimtoan</strong> / 123456
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUsername('loanntt');
-                setPassword('123456');
-              }}
-              className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
-            >
-              <strong>loanntt</strong> / 123456
-            </button>
+        {!isSupabaseConfigured && (
+          <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+            <div className="mb-1.5 font-bold text-slate-700">Tài khoản chạy thử Local:</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('admin');
+                  setPassword('admin123');
+                }}
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
+              >
+                <strong>admin</strong> / admin123
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('lanhdao');
+                  setPassword('123456');
+                }}
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
+              >
+                <strong>lanhdao</strong> / 123456
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('kimtoan');
+                  setPassword('123456');
+                }}
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
+              >
+                <strong>kimtoan</strong> / 123456
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('loanntt');
+                  setPassword('123456');
+                }}
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-left hover:border-sky-400"
+              >
+                <strong>loanntt</strong> / 123456
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

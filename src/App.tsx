@@ -24,7 +24,7 @@ function MainRouter() {
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-semibold text-slate-600">
-        Đang tải dữ liệu cục bộ...
+        Đang tải dữ liệu hệ thống...
       </div>
     );
   }
