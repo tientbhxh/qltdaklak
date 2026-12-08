@@ -189,6 +189,56 @@ function unitDisplayLabel(target: TargetUnitCodes): string {
   return target.maDonViMoi ? `${target.maDonViMoi} / ${target.maDonVi}` : target.maDonVi;
 }
 
+function resolveTargetUnitFromCols(
+  rawOld: string,
+  rawNew: string,
+  rawSingle: string,
+  hasDualCols: boolean,
+  target: TargetUnitCodes
+): { ok: boolean; displayCode: string; error?: string } {
+  const oldCode = rawOld.trim().toUpperCase();
+  const newCode = rawNew.trim().toUpperCase();
+  const targetOld = target.maDonVi.trim().toUpperCase();
+  const targetNew = (target.maDonViMoi ?? '').trim().toUpperCase();
+
+  if (hasDualCols) {
+    if (!oldCode && !newCode) {
+      return { ok: false, displayCode: '', error: 'Thiếu Mã đơn vị cũ và Mã đơn vị mới' };
+    }
+    if (oldCode && oldCode !== targetOld) {
+      return {
+        ok: false,
+        displayCode: newCode || oldCode,
+        error: `Mã ĐV cũ "${oldCode}" không khớp đơn vị đang rà soát (${unitDisplayLabel(target)})`,
+      };
+    }
+    if (newCode) {
+      const matchedNew = targetNew ? newCode === targetNew : newCode === targetOld;
+      if (!matchedNew) {
+        return {
+          ok: false,
+          displayCode: newCode,
+          error: `Mã ĐV mới "${newCode}" không khớp đơn vị đang rà soát (${unitDisplayLabel(target)})`,
+        };
+      }
+    }
+    return { ok: true, displayCode: newCode || oldCode };
+  }
+
+  const single = rawSingle.trim().toUpperCase();
+  if (!single) {
+    return { ok: false, displayCode: '', error: 'Thiếu Mã đơn vị' };
+  }
+  if (!matchesTargetUnit(single, target)) {
+    return {
+      ok: false,
+      displayCode: single,
+      error: `Mã đơn vị "${single}" không khớp đơn vị đang rà soát (${unitDisplayLabel(target)})`,
+    };
+  }
+  return { ok: true, displayCode: single };
+}
+
 export function formatYmCode(year: number, month: number): string {
   return `${year}${String(month).padStart(2, '0')}`;
 }
@@ -254,14 +304,19 @@ export async function parseAndReconcileUnitUncFile(
   const colMap = buildHeaderColMap(ws);
   const colSoUnc = findCol(colMap, 'Số UNC', 'so_unc');
   const colNgayUnc = findCol(colMap, 'Ngày UNC', 'ngay_unc');
-  const colMaDv = findCol(colMap, 'Mã đơn vị mới', 'Mã đơn vị', 'ma_don_vi');
+  const colMaDvCu = findCol(colMap, 'Mã đơn vị cũ', 'ma_don_vi_cu');
+  const colMaDvMoi = findCol(colMap, 'Mã đơn vị mới', 'ma_don_vi_moi');
+  const hasDualUnitCols = Boolean(colMaDvCu && colMaDvMoi);
+  const colMaDvSingle = !hasDualUnitCols
+    ? findCol(colMap, 'Mã đơn vị mới', 'Mã đơn vị cũ', 'Mã đơn vị', 'ma_don_vi')
+    : undefined;
   const colSoTien = findCol(colMap, 'Số tiền', 'Số tiền UNC', 'so_tien');
   const colLoaiUnc = findCol(colMap, 'Loại UNC', 'loai_unc');
 
-  if (!colSoUnc || !colNgayUnc || !colMaDv || !colSoTien || !colLoaiUnc) {
+  if (!colSoUnc || !colNgayUnc || (!hasDualUnitCols && !colMaDvSingle) || !colSoTien || !colLoaiUnc) {
     return {
       fileError:
-        'Cấu trúc cột dòng 1 không khớp mẫu "7. UNC.xlsx" (5 cột: Số UNC | Ngày UNC | Mã đơn vị mới | Số tiền | Loại UNC).',
+        'Cấu trúc cột dòng 1 không khớp mẫu "7. UNC.xlsx" (6 cột: Số UNC | Ngày UNC | Mã đơn vị cũ | Mã đơn vị mới | Số tiền | Loại UNC).',
       rows: [],
       stats: { total: 0, newCount: 0, duplicateCount: 0, errorCount: 0 },
     };
@@ -275,11 +330,21 @@ export async function parseAndReconcileUnitUncFile(
     const soUncCell = ws.getCell(r, colSoUnc);
     const soUnc = (soUncCell.text ? soUncCell.text : toStr(readCell(soUncCell))).trim();
     const rawNgay = readCell(ws.getCell(r, colNgayUnc));
-    const maDonViFile = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+    const rawOld = colMaDvCu ? toStr(readCell(ws.getCell(r, colMaDvCu))) : '';
+    const rawNew = colMaDvMoi ? toStr(readCell(ws.getCell(r, colMaDvMoi))) : '';
+    const rawSingle = colMaDvSingle ? toStr(readCell(ws.getCell(r, colMaDvSingle))) : '';
     const rawTien = readCell(ws.getCell(r, colSoTien));
     const rawLoai = toStr(readCell(ws.getCell(r, colLoaiUnc)));
 
-    if (!soUnc && !maDonViFile && toStr(rawNgay) === '' && toStr(rawTien) === '' && !rawLoai) {
+    if (
+      !soUnc &&
+      !rawOld &&
+      !rawNew &&
+      !rawSingle &&
+      toStr(rawNgay) === '' &&
+      toStr(rawTien) === '' &&
+      !rawLoai
+    ) {
       continue;
     }
 
@@ -290,12 +355,10 @@ export async function parseAndReconcileUnitUncFile(
     const ngayUnc = parseExcelDate(rawNgay);
     if (!ngayUnc) errors.push(`Ngày UNC không đúng định dạng dd/mm/yyyy ("${toStr(rawNgay) || 'trống'}")`);
 
-    if (!maDonViFile) {
-      errors.push('Thiếu Mã đơn vị');
-    } else if (!matchesTargetUnit(maDonViFile, targetUnit)) {
-      errors.push(
-        `Mã đơn vị "${maDonViFile}" không khớp đơn vị đang rà soát (${unitDisplayLabel(targetUnit)})`
-      );
+    const unitRes = resolveTargetUnitFromCols(rawOld, rawNew, rawSingle, hasDualUnitCols, targetUnit);
+    const maDonViFile = unitRes.displayCode;
+    if (!unitRes.ok && unitRes.error) {
+      errors.push(unitRes.error);
     }
 
     const mappedLoai = normalizeLoaiUnc(rawLoai);
@@ -419,7 +482,12 @@ export async function parseUnitPsTangGiamFile(
   }
 
   const colMap = buildHeaderColMap(ws);
-  const colMaDv = findCol(colMap, 'Mã đơn vị', 'Mã đơn vị mới');
+  const colMaDvCu = findCol(colMap, 'Mã đơn vị cũ', 'ma_don_vi_cu');
+  const colMaDvMoi = findCol(colMap, 'Mã đơn vị mới', 'ma_don_vi_moi');
+  const hasDualUnitCols = Boolean(colMaDvCu && colMaDvMoi);
+  const colMaDvSingle = !hasDualUnitCols
+    ? findCol(colMap, 'Mã đơn vị', 'Mã đơn vị mới', 'Mã đơn vị cũ')
+    : undefined;
   const colHoTen = findCol(colMap, 'Họ tên', 'Họ và tên');
   const colSoBhxh = findCol(colMap, 'Mã số BHXH');
   const colLuongCu = findCol(colMap, 'Mức lương cũ');
@@ -429,10 +497,17 @@ export async function parseUnitPsTangGiamFile(
   const colGhiChuPs = findCol(colMap, 'Ghi chú PS');
   const colNgayPs = findCol(colMap, 'Ngày PS');
 
-  if (!colMaDv || !colSoBhxh || !colLuongCu || !colLuongMoi || !colGhiChuPs || !colNgayPs) {
+  if (
+    (!hasDualUnitCols && !colMaDvSingle) ||
+    !colSoBhxh ||
+    !colLuongCu ||
+    !colLuongMoi ||
+    !colGhiChuPs ||
+    !colNgayPs
+  ) {
     return {
       fileError:
-        'Cấu trúc cột dòng 1 không khớp mẫu "8. PS tang giam.xlsx" (Mã đơn vị | Họ tên | Mã số BHXH | Mức lương cũ | Mức lương mới | Từ tháng năm | Đến tháng năm | Ghi chú PS | Ngày PS).',
+        'Cấu trúc cột dòng 1 không khớp mẫu "8. PS tang giam.xlsx" (Mã đơn vị cũ | Mã đơn vị mới | Họ tên | Mã số BHXH | Mức lương cũ | Mức lương mới | Từ tháng năm | Đến tháng năm | Ghi chú PS | Ngày PS).',
       rows: [],
       rowErrors: [],
     };
@@ -442,16 +517,20 @@ export async function parseUnitPsTangGiamFile(
   const rowErrors: string[] = [];
 
   for (let r = 2; r <= ws.rowCount; r++) {
-    const maDonVi = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+    const rawOld = colMaDvCu ? toStr(readCell(ws.getCell(r, colMaDvCu))) : '';
+    const rawNew = colMaDvMoi ? toStr(readCell(ws.getCell(r, colMaDvMoi))) : '';
+    const rawSingle = colMaDvSingle ? toStr(readCell(ws.getCell(r, colMaDvSingle))) : '';
     const hoTen = colHoTen ? toStr(readCell(ws.getCell(r, colHoTen))) : '';
     const soBhxh = toStr(readCell(ws.getCell(r, colSoBhxh)));
     const ghiChuPs = toStr(readCell(ws.getCell(r, colGhiChuPs)));
     const rawNgayPs = readCell(ws.getCell(r, colNgayPs));
 
-    if (!maDonVi && !soBhxh && !ghiChuPs) continue;
+    if (!rawOld && !rawNew && !rawSingle && !soBhxh && !ghiChuPs) continue;
 
-    if (!matchesTargetUnit(maDonVi, targetUnit)) {
-      rowErrors.push(`Dòng ${r}: Mã đơn vị "${maDonVi}" không khớp đơn vị ${unitDisplayLabel(targetUnit)}.`);
+    const unitRes = resolveTargetUnitFromCols(rawOld, rawNew, rawSingle, hasDualUnitCols, targetUnit);
+    const maDonVi = unitRes.displayCode;
+    if (!unitRes.ok) {
+      rowErrors.push(`Dòng ${r}: ${unitRes.error ?? 'Mã đơn vị không hợp lệ'}.`);
       continue;
     }
     if (!soBhxh) {

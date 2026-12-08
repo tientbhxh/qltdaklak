@@ -265,3 +265,40 @@ export function reconcileD11TwoWay(
     missingExplanationsCount,
   };
 }
+
+/**
+ * Hợp nhất dữ liệu D11a-TS mới import vào bản ghi D11 hiện có của 1 đơn vị.
+ * Luôn giữ nguyên diễn giải chuyên quản (nguyenNhanOnlyD11, thuyetMinh) theo khóa đợt PS.
+ */
+export function mergeD11RecordsForUnit(
+  existingRecords: ReadonlyArray<D11RecordInput>,
+  incomingRows: ReadonlyArray<D11RecordInput>,
+  mode: 'merge' | 'replace_units' = 'merge'
+): D11RecordInput[] {
+  const existingByKey = new Map<string, D11RecordInput>();
+  for (const rec of existingRecords) {
+    existingByKey.set(buildDotKey(rec.namPs, rec.thangPs, rec.dotPs), rec);
+  }
+
+  const mergedIncoming: D11RecordInput[] = incomingRows.map((row) => {
+    const prevRec = existingByKey.get(buildDotKey(row.namPs, row.thangPs, row.dotPs));
+    if (!prevRec) return row;
+    return {
+      ...row,
+      nguyenNhanOnlyD11: row.nguyenNhanOnlyD11 ?? prevRec.nguyenNhanOnlyD11,
+      thuyetMinh: row.thuyetMinh ?? prevRec.thuyetMinh,
+    };
+  });
+
+  if (mode === 'replace_units') {
+    return mergedIncoming;
+  }
+
+  const incomingKeys = new Set(
+    mergedIncoming.map((r) => buildDotKey(r.namPs, r.thangPs, r.dotPs))
+  );
+  const keptExisting = existingRecords.filter(
+    (rec) => !incomingKeys.has(buildDotKey(rec.namPs, rec.thangPs, rec.dotPs))
+  );
+  return [...keptExisting, ...mergedIncoming];
+}

@@ -13,6 +13,8 @@ export interface ImportPreviewRow {
   status: 'valid' | 'warning' | 'error';
   messages: string[];
   badge?: string;
+  /** Dòng chỉ có trên hệ thống (không nằm trong file Excel), dùng để đối chiếu trước khi ghi */
+  isSystemOnly?: boolean;
 }
 
 interface ImportPreviewModalProps {
@@ -21,6 +23,7 @@ interface ImportPreviewModalProps {
   columns: ImportPreviewColumn[];
   rows: ImportPreviewRow[];
   fileError?: string | null;
+  extraControls?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -31,26 +34,42 @@ export function ImportPreviewModal({
   columns,
   rows,
   fileError,
+  extraControls,
   onConfirm,
   onCancel,
 }: ImportPreviewModalProps) {
-  const [filterMode, setFilterMode] = useState<'all' | 'issues'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'issues' | 'system_only'>('all');
 
   const stats = useMemo(() => {
     let valid = 0;
     let warning = 0;
     let error = 0;
+    let systemOnly = 0;
     for (const r of rows) {
-      if (r.status === 'valid') valid++;
-      else if (r.status === 'warning') warning++;
-      else error++;
+      if (r.isSystemOnly) {
+        systemOnly++;
+      } else if (r.status === 'valid') {
+        valid++;
+      } else if (r.status === 'warning') {
+        warning++;
+      } else {
+        error++;
+      }
     }
-    return { total: rows.length, valid, warning, error, importable: valid + warning };
+    return {
+      total: valid + warning + error,
+      valid,
+      warning,
+      error,
+      systemOnly,
+      importable: valid + warning,
+    };
   }, [rows]);
 
   const displayedRows = useMemo(() => {
     if (filterMode === 'all') return rows;
-    return rows.filter((r) => r.status !== 'valid');
+    if (filterMode === 'system_only') return rows.filter((r) => Boolean(r.isSystemOnly));
+    return rows.filter((r) => r.status !== 'valid' || Boolean(r.isSystemOnly));
   }, [rows, filterMode]);
 
   const canImport = !fileError && stats.importable > 0;
@@ -103,7 +122,7 @@ export function ImportPreviewModal({
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setFilterMode('all')}
@@ -113,7 +132,7 @@ export function ImportPreviewModal({
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    Tất cả ({stats.total})
+                    Tất cả ({rows.length})
                   </button>
                   <button
                     type="button"
@@ -124,10 +143,25 @@ export function ImportPreviewModal({
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    Lỗi &amp; Cảnh báo ({stats.warning + stats.error})
+                    Lỗi &amp; Cảnh báo ({stats.warning + stats.error + stats.systemOnly})
                   </button>
+                  {stats.systemOnly > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode('system_only')}
+                      className={`rounded-lg px-2.5 py-1 font-semibold ${
+                        filterMode === 'system_only'
+                          ? 'bg-indigo-700 text-white'
+                          : 'bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                      }`}
+                    >
+                      Chỉ có trên hệ thống ({stats.systemOnly})
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {extraControls}
 
               <div className="overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full border-collapse text-left text-xs">
@@ -158,16 +192,20 @@ export function ImportPreviewModal({
                     ) : (
                       displayedRows.map((r) => (
                         <tr
-                          key={r.rowNum}
+                          key={r.isSystemOnly ? `sys_${r.rowNum}` : `row_${r.rowNum}`}
                           className={`border-b border-slate-100 ${
-                            r.status === 'error'
-                              ? 'bg-rose-50/70'
-                              : r.status === 'warning'
-                                ? 'bg-amber-50/60'
-                                : 'hover:bg-slate-50/60'
+                            r.isSystemOnly
+                              ? 'bg-indigo-50/50'
+                              : r.status === 'error'
+                                ? 'bg-rose-50/70'
+                                : r.status === 'warning'
+                                  ? 'bg-amber-50/60'
+                                  : 'hover:bg-slate-50/60'
                           }`}
                         >
-                          <td className="p-2 text-center font-mono text-slate-500">{r.rowNum}</td>
+                          <td className="p-2 text-center font-mono text-slate-500">
+                            {r.isSystemOnly ? 'HT' : r.rowNum}
+                          </td>
                           {columns.map((c) => (
                             <td
                               key={c.key}
@@ -179,7 +217,17 @@ export function ImportPreviewModal({
                           <td className="p-2">
                             <div className="flex flex-wrap items-center gap-1">
                               {r.badge && (
-                                <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    r.isSystemOnly || r.badge === 'Chỉ có trên hệ thống'
+                                      ? 'bg-indigo-100 text-indigo-800'
+                                      : r.badge === 'Đổi số tiền'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : r.badge === 'Trùng khớp'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-sky-100 text-sky-800'
+                                  }`}
+                                >
                                   {r.badge}
                                 </span>
                               )}

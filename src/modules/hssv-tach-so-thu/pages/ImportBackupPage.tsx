@@ -68,8 +68,9 @@ const PREVIEW_META: Record<
 > = {
   sl_nam_truoc: {
     title: 'Kiểm tra & Xem trước Import — 2. SL năm trước',
-    subtitle: 'Đối chiếu 11 cột chuẩn (Mã ĐV mới | Năm PS | Tháng PS | Đợt PS | Loại PS | Mức đóng | SL | Từ-Đến)',
+    subtitle: 'Đối chiếu 12 cột (Mã ĐV cũ | Mã ĐV mới | Năm PS | Tháng PS | Đợt PS | Loại PS | Mức đóng | SL | Từ-Đến)',
     columns: [
+      { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'dotPs', label: 'Đợt PS' },
@@ -81,12 +82,14 @@ const PREVIEW_META: Record<
   },
   d11: {
     title: 'Kiểm tra & Xem trước Import — 3. Đối chiếu D11a-TS',
-    subtitle: 'Đối chiếu 3 cột chuẩn: Mã đơn vị mới | Mã đợt PS | Thù lao',
+    subtitle: 'Đối chiếu 4 cột (Mã ĐV cũ | Mã ĐV mới | Mã đợt PS | Thù lao) và rà soát với dữ liệu hiện có',
     columns: [
+      { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'dotGoc', label: 'Mã đợt PS' },
       { key: 'thuLaoD11', label: 'Thù lao', align: 'right' },
+      { key: 'soSanh', label: 'So sánh hiện có' },
     ],
   },
   c12: {
@@ -94,6 +97,7 @@ const PREVIEW_META: Record<
     subtitle:
       'Quy ước C12: Tiền cuối kỳ âm = thừa tiền, dương = thiếu tiền (hệ thống tự đổi dấu trước khi đối chiếu)',
     columns: [
+      { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'thangNam', label: 'Tháng/Năm' },
@@ -104,8 +108,9 @@ const PREVIEW_META: Record<
   },
   da_trich_csskbd: {
     title: 'Kiểm tra & Xem trước Import — 5. Đã trích CSSKBĐ',
-    subtitle: 'Đối chiếu 2 cột chuẩn: Mã đơn vị mới | Đã trích CSSKBĐ',
+    subtitle: 'Đối chiếu 3 cột: Mã đơn vị cũ | Mã đơn vị mới | Đã trích CSSKBĐ',
     columns: [
+      { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'soTien', label: 'Đã trích CSSKBĐ', align: 'right' },
@@ -113,8 +118,9 @@ const PREVIEW_META: Record<
   },
   da_chi_thu_lao: {
     title: 'Kiểm tra & Xem trước Import — 6. Đã chi thù lao',
-    subtitle: 'Đối chiếu 2 cột chuẩn: Mã đơn vị mới | Đã chi thù lao',
+    subtitle: 'Đối chiếu 3 cột: Mã đơn vị cũ | Mã đơn vị mới | Đã chi thù lao',
     columns: [
+      { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'soTien', label: 'Đã chi thù lao', align: 'right' },
@@ -213,6 +219,7 @@ export function ImportBackupPage() {
   const [search, setSearch] = useState('');
   const [selectedThangKt, setSelectedThangKt] = useState(12);
   const [importPreview, setImportPreview] = useState<ImportPreviewState | null>(null);
+  const [d11SaveMode, setD11SaveMode] = useState<'merge' | 'replace_units'>('merge');
 
   // State sửa dòng riêng cho từng tab (mặc định chỉ đọc, bấm Sửa mới mở chỉnh sửa)
   const [editingSl, setEditingSl] = useState<{
@@ -292,7 +299,13 @@ export function ImportBackupPage() {
         );
         setImportPreview({ kind, result });
       } else if (kind === 'd11') {
-        const result = await importStandardD11Validated(buf, state.donVis, sep);
+        const result = await importStandardD11Validated(
+          buf,
+          state.donVis,
+          sep,
+          activeDonViKys
+        );
+        setD11SaveMode('merge');
         setImportPreview({ kind, result });
       } else if (kind === 'c12') {
         const result = await importStandardC12Validated(buf, state.donVis, y1, sep);
@@ -321,10 +334,12 @@ export function ImportBackupPage() {
         text: `Đã import ${cnt} dòng SL năm trước vào năm ${y1}.`,
       });
     } else if (importPreview.kind === 'd11') {
-      const cnt = applyStandardD11(importPreview.result.data);
+      const cnt = applyStandardD11(importPreview.result.data, d11SaveMode);
+      const modeText =
+        d11SaveMode === 'replace_units' ? 'thay thế theo đơn vị' : 'gộp & cập nhật';
       setStatusMsg({
         ok: true,
-        text: `Đã import ${cnt} dòng đối chiếu D11a-TS vào năm ${y1}.`,
+        text: `Đã import ${cnt} dòng đối chiếu D11a-TS (${modeText}) vào năm ${y1}.`,
       });
     } else if (importPreview.kind === 'c12') {
       const cnt = applyStandardC12(importPreview.result.data);
@@ -1447,6 +1462,86 @@ export function ImportBackupPage() {
           columns={PREVIEW_META[importPreview.kind].columns}
           rows={importPreview.result.previewRows}
           fileError={importPreview.result.fileError}
+          extraControls={
+            importPreview.kind === 'd11' && importPreview.result.d11DiffSummary ? (
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-slate-700">Rà soát D11a-TS hiện có:</span>
+                  <span className="rounded-md bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
+                    Thêm mới: {importPreview.result.d11DiffSummary.newCount}
+                  </span>
+                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                    Trùng khớp: {importPreview.result.d11DiffSummary.unchangedCount}
+                  </span>
+                  <span className="rounded-md bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                    Đổi số tiền: {importPreview.result.d11DiffSummary.changedCount}
+                  </span>
+                  <span className="rounded-md bg-indigo-100 px-2 py-0.5 font-semibold text-indigo-800">
+                    Chỉ có trên hệ thống: {importPreview.result.d11DiffSummary.onlyExistingCount}
+                  </span>
+                </div>
+
+                {importPreview.result.d11DiffSummary.lockedSkippedUnits.length > 0 && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                    <strong>Đơn vị đã khóa (tự động bỏ qua không ghi đè):</strong>{' '}
+                    {importPreview.result.d11DiffSummary.lockedSkippedUnits
+                      .map((u) => `${u.maDonVi} - ${u.tenDonVi} (${u.rowCount} dòng)`)
+                      .join('; ')}
+                  </div>
+                )}
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label
+                    className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 ${
+                      d11SaveMode === 'merge'
+                        ? 'border-sky-500 bg-white ring-1 ring-sky-500'
+                        : 'border-slate-200 bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="d11-save-mode"
+                      checked={d11SaveMode === 'merge'}
+                      onChange={() => setD11SaveMode('merge')}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Gộp &amp; cập nhật theo Mã đợt PS (Khuyên dùng)
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-600">
+                        Thêm đợt mới, cập nhật số tiền nếu đổi; giữ nguyên diễn giải chuyên quản và các đợt chỉ có trên hệ thống.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 ${
+                      d11SaveMode === 'replace_units'
+                        ? 'border-amber-500 bg-white ring-1 ring-amber-500'
+                        : 'border-slate-200 bg-white/70 hover:bg-white'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="d11-save-mode"
+                      checked={d11SaveMode === 'replace_units'}
+                      onChange={() => setD11SaveMode('replace_units')}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Thay thế toàn bộ D11 của các đơn vị có trong file
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-600">
+                        Ghi lại D11 của từng đơn vị trong file theo đúng file mới (vẫn giữ diễn giải các đợt khớp mã). Đơn vị ngoài file không đổi.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            ) : undefined
+          }
           onConfirm={handleConfirmImportPreview}
           onCancel={() => setImportPreview(null)}
         />

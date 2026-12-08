@@ -522,9 +522,9 @@ export function UnitImportTab({
             <div className="text-xs">
               <div className="font-bold text-slate-900">Import Chứng từ UNC (mẫu 7. UNC.xlsx)</div>
               <div className="mt-0.5 text-slate-500">
-                Kiểm tra 5 cột: <code className="font-mono">Số UNC (text)</code> •{' '}
+                Kiểm tra 6 cột: <code className="font-mono">Số UNC (text)</code> •{' '}
                 <code className="font-mono">Ngày UNC (dd/mm/yyyy)</code> •{' '}
-                <code className="font-mono">Mã đơn vị mới</code> •{' '}
+                <code className="font-mono">Mã đơn vị cũ / Mã đơn vị mới</code> (ít nhất 1 mã) •{' '}
                 <code className="font-mono">Số tiền</code> (Thu &gt; 0; Thoái thu, Trả thừa &lt; 0) •{' '}
                 <code className="font-mono">Loại UNC</code>.
               </div>

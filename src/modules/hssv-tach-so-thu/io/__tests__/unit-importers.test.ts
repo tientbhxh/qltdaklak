@@ -286,4 +286,45 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
     expect(analysis.groups).toHaveLength(1);
     expect(analysis.groups[0]?.mucDongId).toBe(mdKy2025.id);
   });
+
+  it('supports 2-column unit codes (Mã đơn vị cũ | Mã đơn vị mới) on 7. UNC and 8. PS tang giam', async () => {
+    const uncDualBuf = await makeBuffer([
+      ['Số UNC', 'Ngày UNC', 'Mã đơn vị cũ', 'Mã đơn vị mới', 'Số tiền', 'Loại UNC'],
+      ['0010', '10/01/2025', 'BD0088A', '', 1200000, 'Thu'], // old only
+      ['0011', '12/01/2025', '', '6001326842SN9999999', 1500000, 'Thu'], // new only
+      ['0012', '15/01/2025', 'BD0088A', '6001326842SN9999999', 1800000, 'Thu'], // both matching
+      ['0013', '16/01/2025', 'BD0088A', 'WRONG_NEW', 1000000, 'Thu'], // mismatched new code -> error
+    ]);
+
+    const uncRes = await parseAndReconcileUnitUncFile(uncDualBuf, TARGET_UNIT, []);
+    expect(uncRes.fileError).toBeUndefined();
+    expect(uncRes.stats).toEqual({ total: 4, newCount: 3, duplicateCount: 0, errorCount: 1 });
+    expect(uncRes.rows[0]?.status).toBe('new');
+    expect(uncRes.rows[1]?.status).toBe('new');
+    expect(uncRes.rows[2]?.status).toBe('new');
+    expect(uncRes.rows[3]?.status).toBe('error');
+
+    const psDualBuf = await makeBuffer([
+      [
+        'Mã đơn vị cũ',
+        'Mã đơn vị mới',
+        'Họ tên',
+        'Mã số BHXH',
+        'Mức lương cũ',
+        'Mức lương mới',
+        'Từ tháng năm',
+        'Đến tháng năm',
+        'Ghi chú PS',
+        'Ngày PS',
+      ],
+      ['BD0088A', '', 'A', '000001', 2340000, 0, '03/2025', '03/2025', '202503; GHSố HS 1', '02/03/2025'],
+      ['', '6001326842SN9999999', 'B', '000002', 2340000, 0, '04/2025', '04/2025', '202504; GHSố HS 2', '05/04/2025'],
+      ['WRONG_OLD', '6001326842SN9999999', 'C', '000003', 2340000, 0, '04/2025', '04/2025', '202504; GHSố HS 3', '05/04/2025'],
+    ]);
+
+    const psRes = await parseUnitPsTangGiamFile(psDualBuf, TARGET_UNIT);
+    expect(psRes.fileError).toBeUndefined();
+    expect(psRes.rows).toHaveLength(2);
+    expect(psRes.rowErrors).toHaveLength(1);
+  });
 });

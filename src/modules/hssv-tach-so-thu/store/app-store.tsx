@@ -29,6 +29,7 @@ import type {
   UserRole,
   WorkflowStatus,
 } from '@core/types';
+import { mergeD11RecordsForUnit } from '../engine/d11-reconcile';
 import { computeMucDongUnitPrices, type CreateMucDongParams } from '../engine/muc-dong';
 import {
   calculateUnitSummary,
@@ -248,7 +249,10 @@ interface AppStoreContextValue {
   syncSlNamTruocFromSourceKy: (
     kyId?: string
   ) => { ok: boolean; rowCount?: number; unitCount?: number; error?: string };
-  applyStandardD11: (byUnit: Map<string, D11RecordInput[]>) => number;
+  applyStandardD11: (
+    byUnit: Map<string, D11RecordInput[]>,
+    mode?: 'merge' | 'replace_units'
+  ) => number;
   applyStandardC12: (byUnit: Map<string, C12ImportInput[]>) => number;
   applyStandardDaChi: (
     byUnit: Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>
@@ -2121,19 +2125,33 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const applyStandardD11 = useCallback(
-    (byUnit: Map<string, D11RecordInput[]>) => {
+    (
+      byUnit: Map<string, D11RecordInput[]>,
+      mode: 'merge' | 'replace_units' = 'merge'
+    ) => {
       if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
       let count = 0;
       setState((prev) => ({
         ...prev,
         donViKys: prev.donViKys.map((d) => {
           if (d.ky.id !== activeKy.id) return d;
-          const rows = byUnit.get(d.maDonVi);
-          if (!rows) return d;
-          count += rows.length;
-          return { ...d, d11Records: rows };
+          if (d.trangThai === 'locked') return d;
+          const incomingRows = byUnit.get(d.maDonVi);
+          if (!incomingRows) return d;
+
+          const nextRecords = mergeD11RecordsForUnit(d.d11Records, incomingRows, mode);
+          count += incomingRows.length;
+          return { ...d, d11Records: nextRecords };
         }),
-        auditLogs: pushLog(prev, 'import', 'hssv_d11', activeKy.maKy, 'Import D11a-TS'),
+        auditLogs: pushLog(
+          prev,
+          'import',
+          'hssv_d11',
+          activeKy.maKy,
+          mode === 'replace_units'
+            ? 'Import D11a-TS (thay thế theo đơn vị)'
+            : 'Import D11a-TS (gộp & cập nhật)'
+        ),
       }));
       return count;
     },

@@ -2,9 +2,9 @@ import ExcelJS from 'exceljs';
 import { formatCurrency, parseSmartNumber } from '@core/math/decimal';
 import type { DonVi, MucDongConfig, ThousandSeparator } from '@core/types';
 import type { ImportPreviewRow } from '@core/ui/ImportPreviewModal';
-import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
+import { buildDotKey, normalizeDotPhatSinh } from '../engine/d11-reconcile';
 import { normalizeLoaiPs } from './smart-paste';
-import type { C12ImportInput, D11RecordInput, PhatSinhInput } from '../types';
+import type { C12ImportInput, D11RecordInput, DonViKyInput, PhatSinhInput } from '../types';
 
 function readCell(cell: ExcelJS.Cell): unknown {
   const v = cell.value;
@@ -68,12 +68,160 @@ function resolveUnitByNewCode(
   return { error: 'Không tìm thấy Mã đơn vị mới trong Danh mục đơn vị' };
 }
 
+interface StandardUnitCols {
+  isDual: boolean;
+  colOld?: number;
+  colNew?: number;
+  colSingle?: number;
+  offset: number;
+}
+
+function isUnitCodeHeader(headerLower: string): boolean {
+  return (
+    (headerLower.includes('mã') && headerLower.includes('đơn vị')) ||
+    headerLower === 'madonvi' ||
+    headerLower === 'madonvimoi'
+  );
+}
+
+function detectStandardUnitCols(ws: ExcelJS.Worksheet): StandardUnitCols | null {
+  const h1 = toStr(readCell(ws.getCell(1, 1))).toLowerCase();
+  const h2 = toStr(readCell(ws.getCell(1, 2))).toLowerCase();
+  if (!isUnitCodeHeader(h1)) return null;
+  if (isUnitCodeHeader(h2)) {
+    if (h1.includes('mới') && h2.includes('cũ')) {
+      return { isDual: true, colOld: 2, colNew: 1, offset: 1 };
+    }
+    return { isDual: true, colOld: 1, colNew: 2, offset: 1 };
+  }
+  return { isDual: false, colSingle: 1, offset: 0 };
+}
+
+function readStandardUnitCodes(
+  ws: ExcelJS.Worksheet,
+  row: number,
+  cols: StandardUnitCols
+): { rawOld: string; rawNew: string } {
+  if (cols.isDual) {
+    return {
+      rawOld: cols.colOld ? toStr(readCell(ws.getCell(row, cols.colOld))) : '',
+      rawNew: cols.colNew ? toStr(readCell(ws.getCell(row, cols.colNew))) : '',
+    };
+  }
+  const rawSingle = cols.colSingle ? toStr(readCell(ws.getCell(row, cols.colSingle))) : '';
+  return { rawOld: '', rawNew: rawSingle };
+}
+
+function resolveUnitCodes(
+  rawOld: string,
+  rawNew: string,
+  lookup: UnitLookup,
+  isDual: boolean
+): { donVi?: DonVi; displayOld: string; displayNew: string; warning?: string; error?: string } {
+  const oldCode = rawOld.trim().toUpperCase();
+  const newCode = rawNew.trim().toUpperCase();
+
+  if (!isDual) {
+    const res = resolveUnitByNewCode(newCode, lookup);
+    return {
+      ...res,
+      displayOld: res.donVi?.maDonVi ?? '',
+      displayNew: newCode || res.donVi?.maDonViMoi || '',
+    };
+  }
+
+  if (!oldCode && !newCode) {
+    return {
+      displayOld: '',
+      displayNew: '',
+      error: 'Thiếu Mã đơn vị cũ và Mã đơn vị mới',
+    };
+  }
+
+  if (oldCode && newCode) {
+    const byOld = lookup.byOldCode.get(oldCode);
+    const byNew = lookup.byNewCode.get(newCode);
+    if (!byOld && !byNew) {
+      return {
+        displayOld: oldCode,
+        displayNew: newCode,
+        error: 'Không tìm thấy Mã ĐV cũ và Mã ĐV mới trong Danh mục đơn vị',
+      };
+    }
+    if (!byOld) {
+      return {
+        displayOld: oldCode,
+        displayNew: newCode,
+        error: `Không tìm thấy Mã ĐV cũ "${oldCode}" trong Danh mục đơn vị`,
+      };
+    }
+    if (!byNew) {
+      return {
+        displayOld: oldCode,
+        displayNew: newCode,
+        error: `Không tìm thấy Mã ĐV mới "${newCode}" trong Danh mục đơn vị`,
+      };
+    }
+    if (byOld.maDonVi !== byNew.maDonVi) {
+      return {
+        displayOld: oldCode,
+        displayNew: newCode,
+        error: `Mã ĐV cũ (${oldCode}) và Mã ĐV mới (${newCode}) không cùng thuộc 1 đơn vị`,
+      };
+    }
+    return {
+      donVi: byOld,
+      displayOld: byOld.maDonVi,
+      displayNew: byOld.maDonViMoi ?? newCode,
+    };
+  }
+
+  if (oldCode) {
+    const byOld = lookup.byOldCode.get(oldCode);
+    if (byOld) {
+      return {
+        donVi: byOld,
+        displayOld: byOld.maDonVi,
+        displayNew: byOld.maDonViMoi ?? '',
+      };
+    }
+    return {
+      displayOld: oldCode,
+      displayNew: '',
+      error: `Không tìm thấy Mã ĐV cũ "${oldCode}" trong Danh mục đơn vị`,
+    };
+  }
+
+  const byNew = lookup.byNewCode.get(newCode);
+  if (byNew) {
+    return {
+      donVi: byNew,
+      displayOld: byNew.maDonVi,
+      displayNew: byNew.maDonViMoi ?? newCode,
+    };
+  }
+  return {
+    displayOld: '',
+    displayNew: newCode,
+    error: `Không tìm thấy Mã ĐV mới "${newCode}" trong Danh mục đơn vị`,
+  };
+}
+
+export interface D11DiffSummary {
+  newCount: number;
+  unchangedCount: number;
+  changedCount: number;
+  onlyExistingCount: number;
+  lockedSkippedUnits: Array<{ maDonVi: string; tenDonVi: string; rowCount: number }>;
+}
+
 export interface StandardImportValidationResult<TData> {
   fileError?: string;
   data: TData;
   validRowCount: number;
   previewRows: ImportPreviewRow[];
   detectedMonths?: number[];
+  d11DiffSummary?: D11DiffSummary;
 }
 
 export async function downloadWorkbookBuffer(wb: ExcelJS.Workbook, fileName: string): Promise<void> {
@@ -108,6 +256,7 @@ export async function downloadStandardTemplate(
 
   if (kind === 'sl_nam_truoc') {
     ws.addRow([
+      'Mã đơn vị cũ',
       'Mã đơn vị mới',
       'Năm PS',
       'Tháng PS',
@@ -120,19 +269,32 @@ export async function downloadStandardTemplate(
       'Đến tháng',
       'Đến năm',
     ]);
-    ws.addRow(['6001326842SN6624169', 2024, 12, 1, 'Tăng cấp thẻ', 68445, 100, 1, 2025, 12, 2025]);
+    ws.addRow([
+      'AL0001Z',
+      '6001326842SN6624169',
+      2024,
+      12,
+      1,
+      'Tăng cấp thẻ',
+      68445,
+      100,
+      1,
+      2025,
+      12,
+      2025,
+    ]);
   } else if (kind === 'd11') {
-    ws.addRow(['Mã đơn vị mới', 'Mã đợt PS', 'Thù lao']);
-    ws.addRow(['6001326842SN6624169', '2025.01.000028', 4256308]);
+    ws.addRow(['Mã đơn vị cũ', 'Mã đơn vị mới', 'Mã đợt PS', 'Thù lao']);
+    ws.addRow(['AL0001Z', '6001326842SN6624169', '2025.01.000028', 4256308]);
   } else if (kind === 'c12') {
-    ws.addRow(['Mã đơn vị mới', 'Tháng', 'Năm', 'Số thẻ', 'Tiền cuối kỳ']);
-    ws.addRow(['6001326842SN6624169', 12, 2025, 5753, -3093761385]);
+    ws.addRow(['Mã đơn vị cũ', 'Mã đơn vị mới', 'Tháng', 'Năm', 'Số thẻ', 'Tiền cuối kỳ']);
+    ws.addRow(['AL0001Z', '6001326842SN6624169', 12, 2025, 5753, -3093761385]);
   } else if (kind === 'da_trich_csskbd') {
-    ws.addRow(['Mã đơn vị mới', 'Đã trích CSSKBĐ']);
-    ws.addRow(['6001326842SN6624169', 150000000]);
+    ws.addRow(['Mã đơn vị cũ', 'Mã đơn vị mới', 'Đã trích CSSKBĐ']);
+    ws.addRow(['AL0001Z', '6001326842SN6624169', 150000000]);
   } else if (kind === 'da_chi_thu_lao') {
-    ws.addRow(['Mã đơn vị mới', 'Đã chi thù lao']);
-    ws.addRow(['6001326842SN6624169', 50000000]);
+    ws.addRow(['Mã đơn vị cũ', 'Mã đơn vị mới', 'Đã chi thù lao']);
+    ws.addRow(['AL0001Z', '6001326842SN6624169', 50000000]);
   } else {
     ws.addRow(['Mã đơn vị cũ', 'Mã đơn vị mới', 'Tên đơn vị', 'User chuyên quản']);
     ws.addRow(['AL0001Z', '6001326842SN6624169', 'Trường Đại học Tây Nguyên', 'kimtoan']);
@@ -189,22 +351,22 @@ export async function importStandardSlNamTruocValidated(
     };
   }
 
-  const h1 = toStr(readCell(ws.getCell(1, 1))).toLowerCase();
-  const h2 = toStr(readCell(ws.getCell(1, 2))).toLowerCase();
-  const h3 = toStr(readCell(ws.getCell(1, 3))).toLowerCase();
-  const h6 = toStr(readCell(ws.getCell(1, 6))).toLowerCase();
-  const h7 = toStr(readCell(ws.getCell(1, 7))).toLowerCase();
+  const unitCols = detectStandardUnitCols(ws);
+  const off = unitCols?.offset ?? 0;
+  const hNam = toStr(readCell(ws.getCell(1, 2 + off))).toLowerCase();
+  const hThang = toStr(readCell(ws.getCell(1, 3 + off))).toLowerCase();
+  const hMuc = toStr(readCell(ws.getCell(1, 6 + off))).toLowerCase();
+  const hSl = toStr(readCell(ws.getCell(1, 7 + off))).toLowerCase();
   const headerValid =
-    h1.includes('mã') &&
-    h1.includes('đơn vị') &&
-    h2.includes('năm') &&
-    h3.includes('tháng') &&
-    (h6.includes('mức') || h6.includes('đơn giá')) &&
-    h7.includes('số lượng');
-  if (!headerValid) {
+    unitCols !== null &&
+    hNam.includes('năm') &&
+    hThang.includes('tháng') &&
+    (hMuc.includes('mức') || hMuc.includes('đơn giá')) &&
+    hSl.includes('số lượng');
+  if (!headerValid || !unitCols) {
     return {
       fileError:
-        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "2. SL nam truoc.xlsx" (11 cột: Mã đơn vị mới | Năm PS | Tháng PS | Đợt PS | Loại PS | Mức đóng | Số lượng | Từ tháng | Từ năm | Đến tháng | Đến năm).',
+        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "2. SL nam truoc.xlsx" (12 cột: Mã đơn vị cũ | Mã đơn vị mới | Năm PS | Tháng PS | Đợt PS | Loại PS | Mức đóng | Số lượng | Từ tháng | Từ năm | Đến tháng | Đến năm).',
       data,
       validRowCount: 0,
       previewRows: [],
@@ -216,20 +378,21 @@ export async function importStandardSlNamTruocValidated(
   let validRowCount = 0;
 
   for (let r = 2; r <= ws.rowCount; r++) {
-    const rawCode = toStr(readCell(ws.getCell(r, 1)));
-    const rawNamPs = readCell(ws.getCell(r, 2));
-    const rawThangPs = readCell(ws.getCell(r, 3));
-    const rawDotPs = readCell(ws.getCell(r, 4));
-    const rawLoaiPs = toStr(readCell(ws.getCell(r, 5)));
-    const rawMucDong = readCell(ws.getCell(r, 6));
-    const rawSoLuong = readCell(ws.getCell(r, 7));
-    const rawTuThang = readCell(ws.getCell(r, 8));
-    const rawTuNam = readCell(ws.getCell(r, 9));
-    const rawDenThang = readCell(ws.getCell(r, 10));
-    const rawDenNam = readCell(ws.getCell(r, 11));
+    const { rawOld, rawNew } = readStandardUnitCodes(ws, r, unitCols);
+    const rawNamPs = readCell(ws.getCell(r, 2 + off));
+    const rawThangPs = readCell(ws.getCell(r, 3 + off));
+    const rawDotPs = readCell(ws.getCell(r, 4 + off));
+    const rawLoaiPs = toStr(readCell(ws.getCell(r, 5 + off)));
+    const rawMucDong = readCell(ws.getCell(r, 6 + off));
+    const rawSoLuong = readCell(ws.getCell(r, 7 + off));
+    const rawTuThang = readCell(ws.getCell(r, 8 + off));
+    const rawTuNam = readCell(ws.getCell(r, 9 + off));
+    const rawDenThang = readCell(ws.getCell(r, 10 + off));
+    const rawDenNam = readCell(ws.getCell(r, 11 + off));
 
     if (
-      !rawCode &&
+      !rawOld &&
+      !rawNew &&
       toStr(rawNamPs) === '' &&
       toStr(rawThangPs) === '' &&
       toStr(rawSoLuong) === ''
@@ -240,7 +403,7 @@ export async function importStandardSlNamTruocValidated(
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    const unitRes = resolveUnitByNewCode(rawCode, lookup);
+    const unitRes = resolveUnitCodes(rawOld, rawNew, lookup, unitCols.isDual);
     if (unitRes.error) errors.push(unitRes.error);
     if (unitRes.warning) warnings.push(unitRes.warning);
 
@@ -300,7 +463,8 @@ export async function importStandardSlNamTruocValidated(
     previewRows.push({
       rowNum: r,
       cells: {
-        maDonViMoi: rawCode.toUpperCase(),
+        maDonVi: unitRes.displayOld,
+        maDonViMoi: unitRes.displayNew,
         tenDonVi: unitRes.donVi?.tenDonVi ?? '—',
         dotPs:
           Number.isFinite(namPs) && Number.isFinite(thangPs) && Number.isFinite(dotPs)
@@ -346,7 +510,8 @@ export async function importStandardSlNamTruocValidated(
 export async function importStandardD11Validated(
   buffer: ArrayBuffer,
   donVis: ReadonlyArray<DonVi>,
-  separator: ThousandSeparator = '.'
+  separator: ThousandSeparator = '.',
+  existingUnits?: ReadonlyArray<DonViKyInput>
 ): Promise<StandardImportValidationResult<Map<string, D11RecordInput[]>>> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
@@ -361,15 +526,15 @@ export async function importStandardD11Validated(
     };
   }
 
-  const h1 = toStr(readCell(ws.getCell(1, 1))).toLowerCase();
-  const h2 = toStr(readCell(ws.getCell(1, 2))).toLowerCase();
-  const h3 = toStr(readCell(ws.getCell(1, 3))).toLowerCase();
-  const headerValid =
-    h1.includes('mã') && h1.includes('đơn vị') && h2.includes('đợt') && h3.includes('thù lao');
-  if (!headerValid) {
+  const unitCols = detectStandardUnitCols(ws);
+  const off = unitCols?.offset ?? 0;
+  const hDot = toStr(readCell(ws.getCell(1, 2 + off))).toLowerCase();
+  const hThuLao = toStr(readCell(ws.getCell(1, 3 + off))).toLowerCase();
+  const headerValid = unitCols !== null && hDot.includes('đợt') && hThuLao.includes('thù lao');
+  if (!headerValid || !unitCols) {
     return {
       fileError:
-        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "3. D11.xlsx" (3 cột: Mã đơn vị mới | Mã đợt PS | Thù lao).',
+        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "3. D11.xlsx" (4 cột: Mã đơn vị cũ | Mã đơn vị mới | Mã đợt PS | Thù lao).',
       data,
       validRowCount: 0,
       previewRows: [],
@@ -377,21 +542,38 @@ export async function importStandardD11Validated(
   }
 
   const lookup = buildUnitLookup(donVis);
+  const existingUnitMap = new Map<string, DonViKyInput>();
+  const existingRecordMap = new Map<string, D11RecordInput>();
+  if (existingUnits) {
+    for (const u of existingUnits) {
+      existingUnitMap.set(u.maDonVi, u);
+      for (const rec of u.d11Records) {
+        existingRecordMap.set(`${u.maDonVi}__${buildDotKey(rec.namPs, rec.thangPs, rec.dotPs)}`, rec);
+      }
+    }
+  }
+
   const previewRows: ImportPreviewRow[] = [];
   const seenBatchPerUnit = new Map<string, number>();
+  const unitsInFile = new Set<string>();
+  const matchedKeys = new Set<string>();
+  const lockedSkippedMap = new Map<string, { maDonVi: string; tenDonVi: string; rowCount: number }>();
+  let newCount = 0;
+  let unchangedCount = 0;
+  let changedCount = 0;
   let validRowCount = 0;
 
   for (let r = 2; r <= ws.rowCount; r++) {
-    const rawCode = toStr(readCell(ws.getCell(r, 1)));
-    const dotGoc = toStr(readCell(ws.getCell(r, 2)));
-    const rawThuLao = readCell(ws.getCell(r, 3));
+    const { rawOld, rawNew } = readStandardUnitCodes(ws, r, unitCols);
+    const dotGoc = toStr(readCell(ws.getCell(r, 2 + off)));
+    const rawThuLao = readCell(ws.getCell(r, 3 + off));
 
-    if (!rawCode && !dotGoc && toStr(rawThuLao) === '') continue;
+    if (!rawOld && !rawNew && !dotGoc && toStr(rawThuLao) === '') continue;
 
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    const unitRes = resolveUnitByNewCode(rawCode, lookup);
+    const unitRes = resolveUnitCodes(rawOld, rawNew, lookup, unitCols.isDual);
     if (unitRes.error) errors.push(unitRes.error);
     if (unitRes.warning) warnings.push(unitRes.warning);
 
@@ -424,18 +606,64 @@ export async function importStandardD11Validated(
     }
 
     const thuLaoD11 = thuLaoNum !== null ? Math.round(thuLaoNum) : 0;
+    const targetUnitKy = unitRes.donVi ? existingUnitMap.get(unitRes.donVi.maDonVi) : undefined;
+    const isLockedUnit = targetUnitKy?.trangThai === 'locked';
+    if (isLockedUnit && unitRes.donVi) {
+      errors.push('Đơn vị đã khóa số liệu — bỏ qua không ghi đè');
+      const prev = lockedSkippedMap.get(unitRes.donVi.maDonVi);
+      if (prev) prev.rowCount += 1;
+      else {
+        lockedSkippedMap.set(unitRes.donVi.maDonVi, {
+          maDonVi: unitRes.donVi.maDonVi,
+          tenDonVi: unitRes.donVi.tenDonVi,
+          rowCount: 1,
+        });
+      }
+    }
+
+    let badge: string | undefined;
+    let soSanh = '—';
+    if (errors.length === 0 && unitRes.donVi && parsed && thuLaoNum !== null) {
+      const targetCode = unitRes.donVi.maDonVi;
+      unitsInFile.add(targetCode);
+      if (existingUnits) {
+        const key = `${targetCode}__${parsed.dotKey}`;
+        matchedKeys.add(key);
+        const prevRec = existingRecordMap.get(key);
+        if (!prevRec) {
+          newCount++;
+          badge = 'Thêm mới';
+          soSanh = 'Chưa có trên hệ thống';
+        } else if (prevRec.thuLaoD11 === thuLaoD11) {
+          unchangedCount++;
+          badge = 'Trùng khớp';
+          soSanh = `Khớp hiện có (${formatCurrency(prevRec.thuLaoD11, separator)})`;
+        } else {
+          changedCount++;
+          badge = 'Đổi số tiền';
+          soSanh = `Cũ: ${formatCurrency(prevRec.thuLaoD11, separator)} → Mới: ${formatCurrency(thuLaoD11, separator)}`;
+          warnings.push('Thù lao thay đổi so với dữ liệu hiện có (giữ nguyên giải trình chuyên quản)');
+        }
+      }
+    } else if (isLockedUnit) {
+      soSanh = 'Đơn vị đã khóa';
+    }
+
     const status: ImportPreviewRow['status'] =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
 
     previewRows.push({
       rowNum: r,
       cells: {
-        maDonViMoi: rawCode.toUpperCase(),
+        maDonVi: unitRes.displayOld,
+        maDonViMoi: unitRes.displayNew,
         tenDonVi: unitRes.donVi?.tenDonVi ?? '—',
         dotGoc,
         thuLaoD11: thuLaoNum !== null ? formatCurrency(thuLaoD11, separator) : toStr(rawThuLao),
+        soSanh,
       },
       status,
+      badge,
       messages: errors.length > 0 ? errors : warnings,
     });
 
@@ -456,7 +684,46 @@ export async function importStandardD11Validated(
     }
   }
 
-  return { data, validRowCount, previewRows };
+  let d11DiffSummary: D11DiffSummary | undefined;
+  if (existingUnits) {
+    let onlyExistingCount = 0;
+    let sysRowNum = -1;
+    for (const u of existingUnits) {
+      if (u.trangThai === 'locked' || !unitsInFile.has(u.maDonVi)) continue;
+      for (const rec of u.d11Records) {
+        const key = `${u.maDonVi}__${buildDotKey(rec.namPs, rec.thangPs, rec.dotPs)}`;
+        if (!matchedKeys.has(key)) {
+          onlyExistingCount++;
+          previewRows.push({
+            rowNum: sysRowNum--,
+            isSystemOnly: true,
+            cells: {
+              maDonVi: u.maDonVi,
+              maDonViMoi: u.maDonViMoi ?? '',
+              tenDonVi: u.tenDonVi,
+              dotGoc: rec.dotGoc,
+              thuLaoD11: formatCurrency(rec.thuLaoD11, separator),
+              soSanh: 'Chỉ có trên hệ thống',
+            },
+            status: 'warning',
+            badge: 'Chỉ có trên hệ thống',
+            messages: [
+              'Đợt PS đang có trên hệ thống nhưng không có trong file (Gộp & Cập nhật: giữ lại; Thay thế theo đơn vị: xóa bỏ)',
+            ],
+          });
+        }
+      }
+    }
+    d11DiffSummary = {
+      newCount,
+      unchangedCount,
+      changedCount,
+      onlyExistingCount,
+      lockedSkippedUnits: Array.from(lockedSkippedMap.values()),
+    };
+  }
+
+  return { data, validRowCount, previewRows, d11DiffSummary };
 }
 
 export async function importStandardC12Validated(
@@ -479,22 +746,22 @@ export async function importStandardC12Validated(
     };
   }
 
-  const h1 = toStr(readCell(ws.getCell(1, 1))).toLowerCase();
-  const h2 = toStr(readCell(ws.getCell(1, 2))).toLowerCase();
-  const h3 = toStr(readCell(ws.getCell(1, 3))).toLowerCase();
-  const h4 = toStr(readCell(ws.getCell(1, 4))).toLowerCase();
-  const h5 = toStr(readCell(ws.getCell(1, 5))).toLowerCase();
+  const unitCols = detectStandardUnitCols(ws);
+  const off = unitCols?.offset ?? 0;
+  const hThang = toStr(readCell(ws.getCell(1, 2 + off))).toLowerCase();
+  const hNam = toStr(readCell(ws.getCell(1, 3 + off))).toLowerCase();
+  const hSoThe = toStr(readCell(ws.getCell(1, 4 + off))).toLowerCase();
+  const hTien = toStr(readCell(ws.getCell(1, 5 + off))).toLowerCase();
   const headerValid =
-    h1.includes('mã') &&
-    h1.includes('đơn vị') &&
-    h2.includes('tháng') &&
-    h3.includes('năm') &&
-    h4.includes('số thẻ') &&
-    h5.includes('tiền');
-  if (!headerValid) {
+    unitCols !== null &&
+    hThang.includes('tháng') &&
+    hNam.includes('năm') &&
+    hSoThe.includes('số thẻ') &&
+    hTien.includes('tiền');
+  if (!headerValid || !unitCols) {
     return {
       fileError:
-        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "4. C12.xlsx" (5 cột: Mã đơn vị mới | Tháng | Năm | Số thẻ | Tiền cuối kỳ).',
+        'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "4. C12.xlsx" (6 cột: Mã đơn vị cũ | Mã đơn vị mới | Tháng | Năm | Số thẻ | Tiền cuối kỳ).',
       data,
       validRowCount: 0,
       previewRows: [],
@@ -509,14 +776,15 @@ export async function importStandardC12Validated(
   let validRowCount = 0;
 
   for (let r = 2; r <= ws.rowCount; r++) {
-    const rawCode = toStr(readCell(ws.getCell(r, 1)));
-    const rawThang = readCell(ws.getCell(r, 2));
-    const rawNam = readCell(ws.getCell(r, 3));
-    const rawSoThe = readCell(ws.getCell(r, 4));
-    const rawTien = readCell(ws.getCell(r, 5));
+    const { rawOld, rawNew } = readStandardUnitCodes(ws, r, unitCols);
+    const rawThang = readCell(ws.getCell(r, 2 + off));
+    const rawNam = readCell(ws.getCell(r, 3 + off));
+    const rawSoThe = readCell(ws.getCell(r, 4 + off));
+    const rawTien = readCell(ws.getCell(r, 5 + off));
 
     if (
-      !rawCode &&
+      !rawOld &&
+      !rawNew &&
       toStr(rawThang) === '' &&
       toStr(rawNam) === '' &&
       toStr(rawSoThe) === '' &&
@@ -528,7 +796,7 @@ export async function importStandardC12Validated(
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    const unitRes = resolveUnitByNewCode(rawCode, lookup);
+    const unitRes = resolveUnitCodes(rawOld, rawNew, lookup, unitCols.isDual);
     if (unitRes.error) errors.push(unitRes.error);
     if (unitRes.warning) warnings.push(unitRes.warning);
 
@@ -579,7 +847,8 @@ export async function importStandardC12Validated(
     previewRows.push({
       rowNum: r,
       cells: {
-        maDonViMoi: rawCode.toUpperCase(),
+        maDonVi: unitRes.displayOld,
+        maDonViMoi: unitRes.displayNew,
         tenDonVi: unitRes.donVi?.tenDonVi ?? '—',
         thangNam:
           Number.isFinite(thangKt) && Number.isFinite(nam)
@@ -623,7 +892,7 @@ async function importSingleAmountValidated(
   buffer: ArrayBuffer,
   donVis: ReadonlyArray<DonVi>,
   separator: ThousandSeparator,
-  headerCheck: (h1: string, h2: string) => boolean,
+  headerCheck: (hAmount: string) => boolean,
   fileErrorMsg: string
 ): Promise<StandardImportValidationResult<Map<string, number>>> {
   const wb = new ExcelJS.Workbook();
@@ -639,9 +908,10 @@ async function importSingleAmountValidated(
     };
   }
 
-  const h1 = toStr(readCell(ws.getCell(1, 1))).toLowerCase();
-  const h2 = toStr(readCell(ws.getCell(1, 2))).toLowerCase();
-  if (!headerCheck(h1, h2)) {
+  const unitCols = detectStandardUnitCols(ws);
+  const off = unitCols?.offset ?? 0;
+  const hAmount = toStr(readCell(ws.getCell(1, 2 + off))).toLowerCase();
+  if (!unitCols || !headerCheck(hAmount)) {
     return {
       fileError: fileErrorMsg,
       data,
@@ -656,14 +926,14 @@ async function importSingleAmountValidated(
   let validRowCount = 0;
 
   for (let r = 2; r <= ws.rowCount; r++) {
-    const rawCode = toStr(readCell(ws.getCell(r, 1)));
-    const rawAmount = readCell(ws.getCell(r, 2));
-    if (!rawCode && toStr(rawAmount) === '') continue;
+    const { rawOld, rawNew } = readStandardUnitCodes(ws, r, unitCols);
+    const rawAmount = readCell(ws.getCell(r, 2 + off));
+    if (!rawOld && !rawNew && toStr(rawAmount) === '') continue;
 
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    const unitRes = resolveUnitByNewCode(rawCode, lookup);
+    const unitRes = resolveUnitCodes(rawOld, rawNew, lookup, unitCols.isDual);
     if (unitRes.error) errors.push(unitRes.error);
     if (unitRes.warning) warnings.push(unitRes.warning);
 
@@ -690,7 +960,8 @@ async function importSingleAmountValidated(
     previewRows.push({
       rowNum: r,
       cells: {
-        maDonViMoi: rawCode.toUpperCase(),
+        maDonVi: unitRes.displayOld,
+        maDonViMoi: unitRes.displayNew,
         tenDonVi: unitRes.donVi?.tenDonVi ?? '—',
         soTien: amountNum !== null ? formatCurrency(amount, separator) : toStr(rawAmount),
       },
@@ -716,11 +987,8 @@ export async function importStandardDaTrichCsskbdValidated(
     buffer,
     donVis,
     separator,
-    (h1, h2) =>
-      h1.includes('mã') &&
-      h1.includes('đơn vị') &&
-      (h2.includes('csskbđ') || h2.includes('csskbd') || h2.includes('đã trích')),
-    'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "5. CSSKBD.xlsx" (2 cột: Mã đơn vị mới | Đã trích CSSKBĐ).'
+    (hAmount) => hAmount.includes('csskbđ') || hAmount.includes('csskbd') || hAmount.includes('đã trích'),
+    'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "5. CSSKBD.xlsx" (3 cột: Mã đơn vị cũ | Mã đơn vị mới | Đã trích CSSKBĐ).'
   );
 }
 
@@ -733,11 +1001,8 @@ export async function importStandardDaChiThuLaoValidated(
     buffer,
     donVis,
     separator,
-    (h1, h2) =>
-      h1.includes('mã') &&
-      h1.includes('đơn vị') &&
-      (h2.includes('thù lao') || h2.includes('đã chi')),
-    'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "6. Thu lao.xlsx" (2 cột: Mã đơn vị mới | Đã chi thù lao).'
+    (hAmount) => hAmount.includes('thù lao') || hAmount.includes('đã chi'),
+    'Cấu trúc tiêu đề cột dòng 1 không khớp mẫu "6. Thu lao.xlsx" (3 cột: Mã đơn vị cũ | Mã đơn vị mới | Đã chi thù lao).'
   );
 }
 
@@ -1040,13 +1305,14 @@ export async function downloadUnitImportTemplate(
   let fileName = `mau_import_donvi_${kind}.xlsx`;
 
   if (kind === 'unc') {
-    ws.addRow(['Số UNC', 'Ngày UNC', 'Mã đơn vị mới', 'Số tiền', 'Loại UNC']);
-    ws.addRow(['0001', '15/01/2025', '6001326842SN6624169', 82134000, 'Thu']);
+    ws.addRow(['Số UNC', 'Ngày UNC', 'Mã đơn vị cũ', 'Mã đơn vị mới', 'Số tiền', 'Loại UNC']);
+    ws.addRow(['0001', '15/01/2025', 'AL0001Z', '6001326842SN6624169', 82134000, 'Thu']);
     ws.getCell('A2').numFmt = '@';
     fileName = '7_Mau_UNC.xlsx';
   } else if (kind === 'phat_sinh_tg') {
     ws.addRow([
-      'Mã đơn vị',
+      'Mã đơn vị cũ',
+      'Mã đơn vị mới',
       'Họ tên',
       'Mã số BHXH',
       'Mức lương cũ',
@@ -1057,6 +1323,7 @@ export async function downloadUnitImportTemplate(
       'Ngày PS',
     ]);
     ws.addRow([
+      'AL0001Z',
       '6001326842SN6624169',
       'Nguyễn Văn A',
       '6600000001',
