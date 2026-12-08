@@ -20,8 +20,22 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-100 via-sky-50 to-teal-50 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-xl">
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-sky-50 via-white to-teal-50 p-4">
+      {/* Background watermark Logo BHXH làm mờ + ánh sáng dịu */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden select-none"
+      >
+        <div className="absolute -left-24 -top-24 h-96 w-96 rounded-full bg-sky-200/35 blur-3xl" />
+        <div className="absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-teal-200/35 blur-3xl" />
+        <img
+          src="./Logo_BHXH.png"
+          alt=""
+          className="h-[460px] w-[460px] object-contain opacity-[0.08] blur-[2px] sm:h-[560px] sm:w-[560px]"
+        />
+      </div>
+
+      <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200/80 bg-white/90 p-7 shadow-xl backdrop-blur-md">
         <div className="mb-6 text-center">
           <img
             src="./Logo_BHXH.png"
@@ -51,7 +65,7 @@ export function LoginPage() {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-sky-600 focus:outline-none"
-                placeholder="vd: admin, kimtoan..."
+                placeholder="Nhập tên đăng nhập"
                 required
               />
             </div>
