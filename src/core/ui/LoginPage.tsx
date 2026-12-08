@@ -34,12 +34,11 @@ export function LoginPage() {
           <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
             {state.settings.departmentName}
           </p>
-          <h1 className="mt-1 text-xl font-bold text-slate-900">
-            Hệ thống rà soát dữ liệu thu &amp; Tổng hợp báo cáo
+          <h1 className="mt-2 text-xl font-bold leading-snug text-slate-900">
+            Hệ thống rà soát dữ liệu thu &amp;
+            <br />
+            Tổng hợp báo cáo
           </h1>
-          <p className="mt-1 text-xs text-slate-500">
-            Tài khoản được Admin cấp sẵn (không hỗ trợ tự đăng ký)
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
