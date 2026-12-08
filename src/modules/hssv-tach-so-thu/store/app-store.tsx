@@ -1,11 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { idbGet, idbSet } from '@core/db/local-idb';
+import { idbDelete, idbGet, idbSet } from '@core/db/local-idb';
 import {
+  callAdminUsersEdge,
+  changeOwnPasswordSupabase,
+  collectRequiredKyIds,
   deleteCloudUnitDocs,
   extractCloudConfig,
+  getCurrentAuthSession,
   isSupabaseConfigured,
   loadCloudState,
+  loadCloudUnitDocsForKys,
   saveCloudConfig,
+  signInWithUsername,
+  signOutSupabase,
   upsertCloudUnitDocs,
   type CloudSnapshot,
 } from '@core/db/supabase-client';
@@ -28,6 +35,7 @@ import {
   carryForwardToNextPeriod,
   resolveEffectiveSlNamTruoc,
 } from '../engine/unit-summary';
+import { clearAllUnitImportCaches } from '../io/unit-import-storage';
 import type { LegacyImportResult } from '../io/legacy-importer';
 import type {
   C12ImportInput,
@@ -93,8 +101,13 @@ function hydrateStateFromCloud(
   preferredActiveKyId?: string
 ): PersistedAppState | null {
   if (!cloud.config) return null;
+  const accountsFromProfiles =
+    cloud.profiles.length > 0
+      ? cloud.profiles.map((profile) => ({ profile, password: '' }))
+      : cloud.config.accounts;
   const reconstructed: PersistedAppState = {
     ...cloud.config,
+    accounts: accountsFromProfiles,
     donViKys: cloud.unitDocs.map((u) => u.payload),
   };
   const normalized = normalizeLoadedState(reconstructed);
@@ -124,9 +137,9 @@ interface AppStoreContextValue {
   engineContext: EngineContext;
 
   // Auth & RBAC
-  login: (username: string, password: string) => { ok: boolean; error?: string };
-  logout: () => void;
-  changePassword: (oldPass: string, newPass: string) => { ok: boolean; error?: string };
+  login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  changePassword: (oldPass: string, newPass: string) => Promise<{ ok: boolean; error?: string }>;
   switchTestUser: (userId: string) => void;
   canEditUnit: (maDonVi: string) => boolean;
 
@@ -137,11 +150,17 @@ interface AppStoreContextValue {
     fullName: string;
     role: UserRole;
     password: string;
-  }) => { ok: boolean; error?: string };
-  toggleAccountActive: (userId: string) => void;
-  resetAccountPassword: (userId: string, newPassword: string) => void;
-  deleteAccount: (userId: string) => { ok: boolean; error?: string };
-  updateAccountRole: (userId: string, newRole: UserRole) => { ok: boolean; error?: string };
+  }) => Promise<{ ok: boolean; error?: string }>;
+  toggleAccountActive: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  resetAccountPassword: (
+    userId: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteAccount: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  updateAccountRole: (
+    userId: string,
+    newRole: UserRole
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   // Admin: Master Data & Periods
   setActiveKyId: (kyId: string) => void;
@@ -267,18 +286,18 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [cloudError, setCloudError] = useState<string | null>(null);
   const cloudReadyRef = useRef(false);
+  const loadedKyIdsRef = useRef<Set<string>>(new Set());
   const lastConfigSnapRef = useRef<string>('');
   const lastUnitsSnapRef = useRef<Map<string, string>>(new Map());
   const stateRef = useRef(state);
   stateRef.current = state;
 
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
+    if (isSupabaseConfigured) return null;
     try {
-      const saved = localStorage.getItem(SESSION_USER_KEY);
-      if (saved) return saved;
-      return isSupabaseConfigured ? null : 'usr_admin';
+      return localStorage.getItem(SESSION_USER_KEY) ?? 'usr_admin';
     } catch {
-      return isSupabaseConfigured ? null : 'usr_admin';
+      return 'usr_admin';
     }
   });
   const currentUsernameRef = useRef<string | null>(null);
@@ -309,40 +328,37 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
       setCloudStatus('syncing');
       try {
-        const cloud = await loadCloudState();
+        const session = await getCurrentAuthSession();
+        if (!mounted) return;
+        if (!session) {
+          cloudReadyRef.current = false;
+          setCurrentUserId(null);
+          setCloudStatus('synced');
+          setCloudError(null);
+          return;
+        }
+
+        const cloud = await loadCloudState(localState.activeKyId);
         if (!mounted) return;
         const fromCloud = hydrateStateFromCloud(cloud, localState.activeKyId);
         if (fromCloud) {
+          loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
           recordCloudSnapshot(fromCloud);
           cloudReadyRef.current = true;
           setState(fromCloud);
+          setCurrentUserId(session.userId);
           void idbSet(IDB_KEY, fromCloud);
           setCloudStatus('synced');
           setCloudError(null);
         } else {
-          // Lần khởi tạo đầu tiên khi Supabase chưa có dữ liệu -> đẩy bản hiện tại lên Cloud
-          await saveCloudConfig(extractCloudConfig(localState), 'system_init');
-          await upsertCloudUnitDocs(
-            localState.donViKys.map((d) => ({
-              kyId: d.ky.id,
-              maDonVi: d.maDonVi,
-              payload: d,
-            })),
-            'system_init'
-          );
-          if (!mounted) return;
-          recordCloudSnapshot(localState);
-          cloudReadyRef.current = true;
-          setState(localState);
-          void idbSet(IDB_KEY, localState);
-          setCloudStatus('synced');
-          setCloudError(null);
+          cloudReadyRef.current = false;
+          setCurrentUserId(null);
+          setCloudStatus('error');
+          setCloudError('Chưa có cấu hình dữ liệu trên Cloud.');
         }
       } catch (err) {
         if (!mounted) return;
-        recordCloudSnapshot(localState);
-        cloudReadyRef.current = true;
-        setState(localState);
+        cloudReadyRef.current = false;
         setCloudStatus('error');
         setCloudError(err instanceof Error ? err.message : 'Lỗi kết nối Supabase');
       } finally {
@@ -357,17 +373,32 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!ready) return;
+    if (isSupabaseConfigured && !currentUserId) return;
     void idbSet(IDB_KEY, state);
 
     if (!isSupabaseConfigured || !cloudReadyRef.current) return;
 
     const timer = window.setTimeout(async () => {
+      const actorProfile = state.accounts.find((a) => a.profile.id === currentUserId)?.profile;
+      if (!actorProfile || actorProfile.role === 'leader') return;
+
+      const isAdminActor = actorProfile.role === 'admin';
+      const assignedUnits =
+        actorProfile.role === 'specialist'
+          ? new Set(
+              state.phanCongs
+                .filter((p) => p.chuyenQuanId === actorProfile.id)
+                .map((p) => p.maDonVi)
+            )
+          : null;
+
       const nextCfg = serializeConfigForDiff(state);
       const nextUnits = buildUnitSnapshotMap(state.donViKys);
-      const cfgChanged = nextCfg !== lastConfigSnapRef.current;
+      const cfgChanged = isAdminActor && nextCfg !== lastConfigSnapRef.current;
 
       const changedDocs: Array<{ kyId: string; maDonVi: string; payload: DonViKyInput }> = [];
       for (const d of state.donViKys) {
+        if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
         const key = `${d.ky.id}::${d.maDonVi}`;
         if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
           changedDocs.push({ kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
@@ -375,14 +406,19 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const deletedKeys: Array<{ kyId: string; maDonVi: string }> = [];
-      for (const prevKey of lastUnitsSnapRef.current.keys()) {
-        if (!nextUnits.has(prevKey)) {
-          const idx = prevKey.indexOf('::');
-          if (idx > 0) {
-            deletedKeys.push({
-              kyId: prevKey.slice(0, idx),
-              maDonVi: prevKey.slice(idx + 2),
-            });
+      if (isAdminActor) {
+        for (const prevKey of lastUnitsSnapRef.current.keys()) {
+          if (!nextUnits.has(prevKey)) {
+            const idx = prevKey.indexOf('::');
+            if (idx > 0) {
+              const kyId = prevKey.slice(0, idx);
+              if (loadedKyIdsRef.current.has(kyId)) {
+                deletedKeys.push({
+                  kyId,
+                  maDonVi: prevKey.slice(idx + 2),
+                });
+              }
+            }
           }
         }
       }
@@ -396,15 +432,20 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const actor = currentUsernameRef.current;
         if (cfgChanged) {
           await saveCloudConfig(extractCloudConfig(state), actor);
+          lastConfigSnapRef.current = nextCfg;
         }
         if (changedDocs.length > 0) {
           await upsertCloudUnitDocs(changedDocs, actor);
+          for (const d of changedDocs) {
+            lastUnitsSnapRef.current.set(`${d.kyId}::${d.maDonVi}`, JSON.stringify(d.payload));
+          }
         }
         if (deletedKeys.length > 0) {
           await deleteCloudUnitDocs(deletedKeys);
+          for (const k of deletedKeys) {
+            lastUnitsSnapRef.current.delete(`${k.kyId}::${k.maDonVi}`);
+          }
         }
-        lastConfigSnapRef.current = nextCfg;
-        lastUnitsSnapRef.current = nextUnits;
         setCloudStatus('synced');
         setCloudError(null);
       } catch (err) {
@@ -416,19 +457,22 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [ready, state]);
+  }, [ready, state, currentUserId]);
 
   const syncFromCloud = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setCloudStatus('local');
       return;
     }
+    if (!currentUserId) return;
     setCloudStatus('syncing');
     try {
-      const cloud = await loadCloudState();
+      const cloud = await loadCloudState(stateRef.current.activeKyId);
       const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
       if (fromCloud) {
+        loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
         recordCloudSnapshot(fromCloud);
+        cloudReadyRef.current = true;
         setState(fromCloud);
         void idbSet(IDB_KEY, fromCloud);
       }
@@ -438,7 +482,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setCloudStatus('error');
       setCloudError(err instanceof Error ? err.message : 'Không tải được dữ liệu từ Supabase');
     }
-  }, [recordCloudSnapshot]);
+  }, [currentUserId, recordCloudSnapshot]);
 
   const currentUser = useMemo(() => {
     if (!currentUserId) return null;
@@ -562,7 +606,36 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const login = useCallback(
-    (username: string, password: string) => {
+    async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      if (isSupabaseConfigured) {
+        const authRes = await signInWithUsername(username, password);
+        if (!authRes.ok) {
+          return { ok: false, error: authRes.error };
+        }
+        setCloudStatus('syncing');
+        try {
+          const cloud = await loadCloudState(stateRef.current.activeKyId);
+          const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
+          if (!fromCloud) {
+            return { ok: false, error: 'Không tải được dữ liệu cấu hình hệ thống từ Cloud.' };
+          }
+          loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
+          recordCloudSnapshot(fromCloud);
+          cloudReadyRef.current = true;
+          setState(fromCloud);
+          setCurrentUserId(authRes.userId);
+          void idbSet(IDB_KEY, fromCloud);
+          setCloudStatus('synced');
+          setCloudError(null);
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi tải dữ liệu từ Supabase.';
+          setCloudStatus('error');
+          setCloudError(msg);
+          return { ok: false, error: msg };
+        }
+      }
+
       const clean = username.trim().toLowerCase();
       const acc = state.accounts.find((a) => a.profile.username.toLowerCase() === clean);
       if (!acc) return { ok: false, error: 'Tên đăng nhập không tồn tại.' };
@@ -576,22 +649,52 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       }
       return { ok: true };
     },
-    [state.accounts]
+    [state.accounts, recordCloudSnapshot]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    cloudReadyRef.current = false;
+    loadedKyIdsRef.current.clear();
     setCurrentUserId(null);
     try {
       localStorage.removeItem(SESSION_USER_KEY);
     } catch {
       // ignore
     }
+    await clearAllUnitImportCaches();
+    if (isSupabaseConfigured) {
+      await signOutSupabase();
+      await idbDelete(IDB_KEY);
+      setState(createInitialSeedState());
+    }
   }, []);
 
   const changePassword = useCallback(
-    (oldPass: string, newPass: string) => {
+    async (oldPass: string, newPass: string): Promise<{ ok: boolean; error?: string }> => {
       if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
-      if (newPass.length < 4) return { ok: false, error: 'Mật khẩu mới tối thiểu 4 ký tự.' };
+      if (newPass.length < 6) return { ok: false, error: 'Mật khẩu mới tối thiểu 6 ký tự.' };
+
+      if (isSupabaseConfigured) {
+        const res = await changeOwnPasswordSupabase(currentUser.username, oldPass, newPass);
+        if (!res.ok) return res;
+        setState((prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) =>
+            a.profile.id === currentUser.id
+              ? { ...a, profile: { ...a.profile, mustChangePassword: false } }
+              : a
+          ),
+          auditLogs: pushLog(
+            prev,
+            'update',
+            'core_profiles',
+            currentUser.username,
+            'Tự đổi mật khẩu'
+          ),
+        }));
+        return { ok: true };
+      }
+
       const acc = state.accounts.find((a) => a.profile.id === currentUser.id);
       if (!acc || acc.password !== oldPass) {
         return { ok: false, error: 'Mật khẩu hiện tại không đúng.' };
@@ -636,13 +739,45 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createAccount = useCallback(
-    (params: { username: string; fullName: string; role: UserRole; password: string }) => {
+    async (params: {
+      username: string;
+      fullName: string;
+      role: UserRole;
+      password: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
       if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được tạo tài khoản.' };
       const clean = params.username.trim();
       if (!clean) return { ok: false, error: 'Username không được trống.' };
       if (state.accounts.some((a) => a.profile.username.toLowerCase() === clean.toLowerCase())) {
         return { ok: false, error: `Username "${clean}" đã tồn tại.` };
       }
+
+      if (isSupabaseConfigured) {
+        const edgeRes = await callAdminUsersEdge({
+          action: 'create',
+          username: clean,
+          fullName: params.fullName.trim() || clean,
+          role: params.role,
+          password: params.password || '123456',
+        });
+        if (!edgeRes.ok || !edgeRes.profile) {
+          return { ok: false, error: edgeRes.error ?? 'Không tạo được tài khoản.' };
+        }
+        const createdProfile = edgeRes.profile;
+        setState((prev) => ({
+          ...prev,
+          accounts: [
+            ...prev.accounts,
+            {
+              profile: createdProfile,
+              password: '',
+            },
+          ],
+          auditLogs: pushLog(prev, 'create', 'core_profiles', clean, `Cấp tài khoản (${params.role})`),
+        }));
+        return { ok: true };
+      }
+
       const id = `usr_${clean.toLowerCase()}_${Date.now().toString(36)}`;
       setState((prev) => ({
         ...prev,
@@ -668,8 +803,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleAccountActive = useCallback(
-    (userId: string) => {
-      if (currentUser?.role !== 'admin') return;
+    async (userId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được khóa/mở khóa tài khoản.' };
+      }
+      if (isSupabaseConfigured) {
+        const edgeRes = await callAdminUsersEdge({ action: 'toggle_active', userId });
+        if (!edgeRes.ok) return { ok: false, error: edgeRes.error };
+      }
       setState((prev) => ({
         ...prev,
         accounts: prev.accounts.map((a) =>
@@ -679,32 +820,44 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         ),
         auditLogs: pushLog(prev, 'update', 'core_profiles', userId, 'Đổi trạng thái hoạt động tài khoản'),
       }));
+      return { ok: true };
     },
     [currentUser]
   );
 
   const resetAccountPassword = useCallback(
-    (userId: string, newPassword: string) => {
-      if (currentUser?.role !== 'admin') return;
+    async (userId: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được đặt lại mật khẩu.' };
+      }
+      if (isSupabaseConfigured) {
+        const edgeRes = await callAdminUsersEdge({
+          action: 'reset_password',
+          userId,
+          newPassword,
+        });
+        if (!edgeRes.ok) return { ok: false, error: edgeRes.error };
+      }
       setState((prev) => ({
         ...prev,
         accounts: prev.accounts.map((a) =>
           a.profile.id === userId
             ? {
                 ...a,
-                password: newPassword,
+                password: isSupabaseConfigured ? '' : newPassword,
                 profile: { ...a.profile, mustChangePassword: true },
               }
             : a
         ),
         auditLogs: pushLog(prev, 'update', 'core_profiles', userId, 'Admin đặt lại mật khẩu'),
       }));
+      return { ok: true };
     },
     [currentUser]
   );
 
   const deleteAccount = useCallback(
-    (userId: string) => {
+    async (userId: string): Promise<{ ok: boolean; error?: string }> => {
       if (currentUser?.role !== 'admin') {
         return { ok: false, error: 'Chỉ Admin được xóa tài khoản.' };
       }
@@ -718,6 +871,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         target.profile.id === currentUser.id
       ) {
         return { ok: false, error: 'Không thể xóa tài khoản Admin.' };
+      }
+      if (isSupabaseConfigured) {
+        const edgeRes = await callAdminUsersEdge({ action: 'delete', userId });
+        if (!edgeRes.ok) return { ok: false, error: edgeRes.error };
       }
       const removedUsername = target.profile.username.toLowerCase();
       setState((prev) => ({
@@ -743,7 +900,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateAccountRole = useCallback(
-    (userId: string, newRole: UserRole) => {
+    async (userId: string, newRole: UserRole): Promise<{ ok: boolean; error?: string }> => {
       if (currentUser?.role !== 'admin') {
         return { ok: false, error: 'Chỉ Admin được đổi vai trò tài khoản.' };
       }
@@ -762,6 +919,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (target.profile.role === newRole) {
         return { ok: true };
+      }
+      if (isSupabaseConfigured) {
+        const edgeRes = await callAdminUsersEdge({ action: 'update_role', userId, newRole });
+        if (!edgeRes.ok) return { ok: false, error: edgeRes.error };
       }
       setState((prev) => ({
         ...prev,
@@ -785,6 +946,44 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveKyId = useCallback((kyId: string) => {
     setState((prev) => ({ ...prev, activeKyId: kyId }));
+    if (!isSupabaseConfigured || !cloudReadyRef.current) return;
+
+    const required = collectRequiredKyIds(stateRef.current.kyBaoCaos, kyId);
+    const missing = required.filter((id) => !loadedKyIdsRef.current.has(id));
+    if (missing.length === 0) return;
+
+    setCloudStatus('syncing');
+    void loadCloudUnitDocsForKys(missing)
+      .then((docs) => {
+        for (const id of missing) {
+          loadedKyIdsRef.current.add(id);
+        }
+        if (docs.length > 0) {
+          const fetchedPayloads = docs.map((d) => d.payload);
+          setState((prev) => {
+            const existingMap = new Map(
+              prev.donViKys.map((u) => [`${u.ky.id}::${u.maDonVi}`, u])
+            );
+            for (const p of fetchedPayloads) {
+              const key = `${p.ky.id}::${p.maDonVi}`;
+              existingMap.set(key, p);
+              lastUnitsSnapRef.current.set(key, JSON.stringify(p));
+            }
+            return {
+              ...prev,
+              donViKys: Array.from(existingMap.values()),
+            };
+          });
+        }
+        setCloudStatus('synced');
+        setCloudError(null);
+      })
+      .catch((err) => {
+        setCloudStatus('error');
+        setCloudError(
+          err instanceof Error ? err.message : 'Không tải được dữ liệu kỳ báo cáo từ Cloud'
+        );
+      });
   }, []);
 
   const createNextPeriod = useCallback(
@@ -895,6 +1094,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         };
       });
 
+      loadedKyIdsRef.current.add(newKy.id);
       return { ok: true, kyId: newKy.id };
     },
     [currentUser, state.kyBaoCaos]

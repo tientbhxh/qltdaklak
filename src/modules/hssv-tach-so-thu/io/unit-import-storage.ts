@@ -1,4 +1,4 @@
-import { idbDelete, idbGet, idbSet } from '@core/db/local-idb';
+import { idbDelete, idbDeleteByPrefix, idbGet, idbSet } from '@core/db/local-idb';
 
 export interface CachedPsTangGiamRow {
   rowNum: number;
@@ -126,4 +126,8 @@ export async function clearUnitImportCacheSource(
   };
   await idbSet(cacheStorageKey(kyId, maDonVi), next);
   return next;
+}
+
+export async function clearAllUnitImportCaches(): Promise<void> {
+  await idbDeleteByPrefix('qltdaklak_unit_import_cache_v1_');
 }

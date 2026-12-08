@@ -27,17 +27,23 @@ export function UsersAuditPage() {
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('specialist');
   const [password, setPassword] = useState('123456');
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = createAccount({ username, fullName, role, password });
-    if (res.ok) {
-      setMsg(`Đã cấp tài khoản "${username}" với mật khẩu ban đầu.`);
-      setUsername('');
-      setFullName('');
-    } else {
-      setMsg(res.error ?? 'Lỗi tạo tài khoản');
+    setBusy(true);
+    try {
+      const res = await createAccount({ username, fullName, role, password });
+      if (res.ok) {
+        setMsg(`Đã cấp tài khoản "${username}" với mật khẩu ban đầu.`);
+        setUsername('');
+        setFullName('');
+      } else {
+        setMsg(res.error ?? 'Lỗi tạo tài khoản');
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -87,9 +93,10 @@ export function UsersAuditPage() {
             />
             <button
               type="submit"
-              className="rounded-lg bg-sky-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-sky-800"
+              disabled={busy}
+              className="rounded-lg bg-sky-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
             >
-              Cấp tài khoản
+              {busy ? 'Đang tạo...' : 'Cấp tài khoản'}
             </button>
           </form>
           {msg && <p className="mt-2 text-xs font-semibold text-teal-700">{msg}</p>}
@@ -125,12 +132,13 @@ export function UsersAuditPage() {
                         value={profile.role}
                         onChange={(e) => {
                           const nextRole = e.target.value as UserRole;
-                          const res = updateAccountRole(profile.id, nextRole);
-                          setMsg(
-                            res.ok
-                              ? `Đã đổi vai trò tài khoản "${profile.username}" thành ${ROLE_LABELS[nextRole]}.`
-                              : res.error ?? 'Lỗi đổi vai trò'
-                          );
+                          void updateAccountRole(profile.id, nextRole).then((res) => {
+                            setMsg(
+                              res.ok
+                                ? `Đã đổi vai trò tài khoản "${profile.username}" thành ${ROLE_LABELS[nextRole]}.`
+                                : res.error ?? 'Lỗi đổi vai trò'
+                            );
+                          });
                         }}
                         className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-800"
                       >
@@ -160,8 +168,13 @@ export function UsersAuditPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          resetAccountPassword(profile.id, '123456');
-                          setMsg(`Đã đặt lại mật khẩu "${profile.username}" thành 123456.`);
+                          void resetAccountPassword(profile.id, '123456').then((res) => {
+                            setMsg(
+                              res.ok
+                                ? `Đã đặt lại mật khẩu "${profile.username}" thành 123456.`
+                                : res.error ?? 'Lỗi đặt lại mật khẩu'
+                            );
+                          });
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 hover:bg-slate-100"
                       >
@@ -170,7 +183,15 @@ export function UsersAuditPage() {
                       {profile.id !== currentUser?.id && (
                         <button
                           type="button"
-                          onClick={() => toggleAccountActive(profile.id)}
+                          onClick={() => {
+                            void toggleAccountActive(profile.id).then((res) => {
+                              setMsg(
+                                res.ok
+                                  ? `Đã cập nhật trạng thái tài khoản "${profile.username}".`
+                                  : res.error ?? 'Lỗi đổi trạng thái'
+                              );
+                            });
+                          }}
                           className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-800 hover:bg-amber-100"
                         >
                           {profile.isActive ? 'Khóa' : 'Mở khóa'}
@@ -189,12 +210,13 @@ export function UsersAuditPage() {
                                   confirmText: 'Xóa tài khoản',
                                 },
                                 () => {
-                                  const res = deleteAccount(profile.id);
-                                  setMsg(
-                                    res.ok
-                                      ? `Đã xóa tài khoản "${profile.username}".`
-                                      : res.error ?? 'Lỗi xóa tài khoản'
-                                  );
+                                  void deleteAccount(profile.id).then((res) => {
+                                    setMsg(
+                                      res.ok
+                                        ? `Đã xóa tài khoản "${profile.username}".`
+                                        : res.error ?? 'Lỗi xóa tài khoản'
+                                    );
+                                  });
                                 }
                               )
                             }

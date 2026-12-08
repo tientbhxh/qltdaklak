@@ -66,6 +66,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!currentUser) return null;
@@ -93,15 +94,20 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
 
   const roleBadge = ROLE_LABEL[currentUser.role] ?? ROLE_LABEL.specialist!;
 
-  const handleChangePwd = (e: React.FormEvent) => {
+  const handleChangePwd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = changePassword(oldPwd, newPwd);
-    if (res.ok) {
-      setPwdMsg({ ok: true, text: 'Đổi mật khẩu thành công!' });
-      setOldPwd('');
-      setNewPwd('');
-    } else {
-      setPwdMsg({ ok: false, text: res.error ?? 'Lỗi đổi mật khẩu' });
+    setPwdBusy(true);
+    try {
+      const res = await changePassword(oldPwd, newPwd);
+      if (res.ok) {
+        setPwdMsg({ ok: true, text: 'Đổi mật khẩu thành công!' });
+        setOldPwd('');
+        setNewPwd('');
+      } else {
+        setPwdMsg({ ok: false, text: res.error ?? 'Lỗi đổi mật khẩu' });
+      }
+    } finally {
+      setPwdBusy(false);
     }
   };
 
@@ -444,7 +450,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
             </button>
             <button
               type="button"
-              onClick={logout}
+              onClick={() => void logout()}
               className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -514,9 +520,10 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white"
+                  disabled={pwdBusy}
+                  className="rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
                 >
-                  Lưu mật khẩu
+                  {pwdBusy ? 'Đang lưu...' : 'Lưu mật khẩu'}
                 </button>
               </div>
             </form>

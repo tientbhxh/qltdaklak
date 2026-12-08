@@ -8,14 +8,19 @@ export function LoginPage() {
   const [username, setUsername] = useState(() => (isSupabaseConfigured ? '' : 'admin'));
   const [password, setPassword] = useState(() => (isSupabaseConfigured ? '' : 'admin123'));
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = login(username, password);
-    if (!res.ok) {
-      setError(res.error ?? 'Đăng nhập thất bại.');
-    } else {
-      setError(null);
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await login(username, password);
+      if (!res.ok) {
+        setError(res.error ?? 'Đăng nhập thất bại.');
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -84,9 +89,10 @@ export function LoginPage() {
 
           <button
             type="submit"
-            className="w-full rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-800"
+            disabled={submitting}
+            className="w-full rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Đăng nhập
+            {submitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
           </button>
         </form>
 
