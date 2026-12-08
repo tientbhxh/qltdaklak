@@ -11,6 +11,7 @@ import {
 } from '@core/math/month-index';
 import type { MucDongConfig } from '@core/types';
 import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
+import { partitionMucDongsByKy } from '../engine/muc-dong';
 import type { DonViKyInput, LoaiUnc, PhatSinhInput, UncInput } from '../types';
 import { normalizeLoaiUnc, parseSmartDate } from './smart-paste';
 import { downloadWorkbookBuffer } from './standard-importers';
@@ -795,20 +796,34 @@ interface CandidateIndividual {
   denNam: number;
 }
 
-function matchMucDongByPriceAndNsnn(
-  donGiaDtCalc: number | null,
-  tyLeNsnn: number | null,
-  mucDongs: ReadonlyArray<MucDongConfig>
+function findMucDongMatch(
+  donGiaDtCalc: number,
+  expectedTyLeDt: number | null,
+  list: ReadonlyArray<MucDongConfig>
 ): MucDongConfig | undefined {
-  if (donGiaDtCalc === null) return undefined;
-  const expectedTyLeDt = tyLeNsnn !== null ? (100 - tyLeNsnn) / 100 : null;
   if (expectedTyLeDt !== null) {
-    const exactBoth = mucDongs.find(
+    const exactBoth = list.find(
       (m) => m.donGiaDt === donGiaDtCalc && Math.abs(m.tyLeDt - expectedTyLeDt) < 0.01
     );
     if (exactBoth) return exactBoth;
   }
-  return mucDongs.find((m) => m.donGiaDt === donGiaDtCalc);
+  return list.find((m) => m.donGiaDt === donGiaDtCalc);
+}
+
+function matchMucDongByPriceAndNsnn(
+  donGiaDtCalc: number | null,
+  tyLeNsnn: number | null,
+  mucDongs: ReadonlyArray<MucDongConfig>,
+  currentKyId?: string
+): MucDongConfig | undefined {
+  if (donGiaDtCalc === null) return undefined;
+  const expectedTyLeDt = tyLeNsnn !== null ? (100 - tyLeNsnn) / 100 : null;
+  const { preferred, others } = partitionMucDongsByKy(mucDongs, currentKyId);
+  if (preferred.length > 0) {
+    const matchedPreferred = findMucDongMatch(donGiaDtCalc, expectedTyLeDt, preferred);
+    if (matchedPreferred) return matchedPreferred;
+  }
+  return findMucDongMatch(donGiaDtCalc, expectedTyLeDt, others);
 }
 
 function makeWarningItem(
@@ -958,7 +973,7 @@ export function analyzeUnitD03aImport(params: {
         new Decimal(resolvedSalary).times(0.045).times((100 - tyLeNsnn) / 100),
         0
       );
-      const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, tyLeNsnn, mucDongs);
+      const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, tyLeNsnn, mucDongs, unit.ky.id);
 
       candidates.push({
         maQt: row.maQt,
@@ -1075,7 +1090,12 @@ export function analyzeUnitD03aImport(params: {
                 0
               )
             : null;
-        const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, effectiveTyLeNsnn, mucDongs);
+        const md = matchMucDongByPriceAndNsnn(
+          donGiaDtCalc,
+          effectiveTyLeNsnn,
+          mucDongs,
+          unit.ky.id
+        );
 
         candidates.push({
           maQt: row.maQt,

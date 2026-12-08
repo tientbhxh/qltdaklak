@@ -1148,6 +1148,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           activeKyId: nextActiveId,
           phanCongs: prev.phanCongs.filter((p) => p.kyId !== kyId),
           donViKys: prev.donViKys.filter((d) => d.ky.id !== kyId),
+          mucDongs: prev.mucDongs.map((m) => {
+            if (!m.appliedKyIds?.includes(kyId)) return m;
+            const nextIds = m.appliedKyIds.filter((id) => id !== kyId);
+            return nextIds.length > 0
+              ? { ...m, appliedKyIds: nextIds }
+              : { ...m, appliedKyIds: undefined };
+          }),
           auditLogs: pushLog(prev, 'delete', 'core_ky_bao_cao', kyId, 'Xóa kỳ báo cáo'),
         };
       });

@@ -153,6 +153,18 @@ export function HssvParamsPage() {
   const [tyLeBhytText, setTyLeBhytText] = useState(() => (sep === '.' ? '4,5' : '4.5'));
   const [tyLeDtPct, setTyLeDtPct] = useState(65);
   const [nsnnRoundingMode, setNsnnRoundingMode] = useState<'D03a-TS' | 'B02a-TS'>('D03a-TS');
+  const [appliedKyIds, setAppliedKyIds] = useState<string[]>([activeKy.id]);
+
+  const sortedKys = useMemo(
+    () => [...state.kyBaoCaos].sort((a, b) => a.namHienTai - b.namHienTai),
+    [state.kyBaoCaos]
+  );
+
+  const toggleAppliedKy = (kyId: string) => {
+    setAppliedKyIds((prev) =>
+      prev.includes(kyId) ? prev.filter((id) => id !== kyId) : [...prev, kyId]
+    );
+  };
 
   const decSep = sep === '.' ? ',' : '.';
   const formatDecimalNumber = (val: number) => String(val).replace('.', decSep);
@@ -172,6 +184,7 @@ export function HssvParamsPage() {
     setTyLeBhytText(formatDecimalNumber(4.5));
     setTyLeDtPct(65);
     setNsnnRoundingMode('D03a-TS');
+    setAppliedKyIds([activeKy.id]);
     setShowMdForm(true);
   };
 
@@ -738,6 +751,7 @@ export function HssvParamsPage() {
                 <th className="p-2 text-right">ĐG ĐT (làm tròn)</th>
                 <th className="p-2 text-right">ĐG NSNN</th>
                 <th className="p-2 text-right">ĐG Tổng</th>
+                <th className="p-2">Áp dụng kỳ báo cáo</th>
                 {isAdmin && <th className="p-2 text-right">Thao tác</th>}
               </tr>
             </thead>
@@ -775,6 +789,28 @@ export function HssvParamsPage() {
                     <td className="tabular-nums p-2 text-right font-bold text-teal-700">
                       {formatNsUnitPrice(m.donGiaTong)}
                     </td>
+                    <td className="p-2">
+                      {m.appliedKyIds && m.appliedKyIds.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {sortedKys
+                            .filter((k) => m.appliedKyIds?.includes(k.id))
+                            .map((k) => (
+                              <span
+                                key={k.id}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  k.id === activeKy.id
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                Năm {k.namHienTai}
+                              </span>
+                            ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] italic text-slate-400">Chưa gắn kỳ</span>
+                      )}
+                    </td>
                     {isAdmin && (
                       <td className="p-2 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -791,6 +827,7 @@ export function HssvParamsPage() {
                               setTyLeBhytText(formatDecimalNumber(bhytPct));
                               setTyLeDtPct(Number((m.tyLeDt * 100).toFixed(2)));
                               setNsnnRoundingMode(m.nsnnRoundingMode ?? 'D03a-TS');
+                              setAppliedKyIds(m.appliedKyIds ?? []);
                               setShowMdForm(true);
                             }}
                             title="Sửa mức đóng"
@@ -931,6 +968,32 @@ export function HssvParamsPage() {
                 </select>
               </div>
             </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded border border-sky-100 bg-white px-2.5 py-2">
+              <span className="text-[11px] font-semibold text-slate-600">
+                Áp dụng cho kỳ báo cáo (có thể chọn nhiều kỳ):
+              </span>
+              {sortedKys.map((k) => {
+                const checked = appliedKyIds.includes(k.id);
+                return (
+                  <label
+                    key={k.id}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
+                      checked
+                        ? 'border-sky-600 bg-sky-50 text-sky-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleAppliedKy(k.id)}
+                      className="rounded border-slate-300 text-sky-700"
+                    />
+                    <span>Năm {k.namHienTai}</span>
+                  </label>
+                );
+              })}
+            </div>
             <div className="mt-2.5 flex justify-end gap-2">
               <button
                 type="button"
@@ -955,6 +1018,7 @@ export function HssvParamsPage() {
                     tyLeDt: tyLeDtPct / 100,
                     tyLeNs: tyLeNsPct / 100,
                     nsnnRoundingMode,
+                    appliedKyIds,
                   });
                   setEditingMdId(null);
                   setShowMdForm(false);

@@ -20,9 +20,11 @@ import {
 import { Decimal, formatCurrency, parseSmartNumber, roundDownToZero, sumExact } from '@core/math/decimal';
 import type { MucDongConfig, ReasonItemConfig, ThousandSeparator } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
+import { MucDongOptions } from '../components/MucDongOptions';
 import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
 import { calculateAdjustment } from '../engine/cum-calc';
+import { partitionMucDongsByKy } from '../engine/muc-dong';
 import { useAppStore } from '../store/app-store';
 import type {
   AdjustmentCalcResult,
@@ -117,6 +119,7 @@ function MoneyInput({
 
 function AdjustmentPanel({
   title,
+  kyId,
   y1,
   y2,
   separator,
@@ -131,6 +134,7 @@ function AdjustmentPanel({
   onCancel,
 }: {
   title: string;
+  kyId: string;
   y1: number;
   y2: number;
   separator: ThousandSeparator;
@@ -188,11 +192,12 @@ function AdjustmentPanel({
             onChange={(e) => setDraft((d) => ({ ...d, mucDongId: e.target.value }))}
             className="w-full rounded border border-amber-300 bg-white px-2 py-1"
           >
-            {mucDongs.map((m) => (
-              <option key={m.id} value={m.id}>
-                {formatCurrency(m.donGiaDt, separator)} ({Math.round(m.tyLeDt * 100)}%)
-              </option>
-            ))}
+            <MucDongOptions
+              mucDongs={mucDongs}
+              kyId={kyId}
+              y1={y1}
+              separator={separator}
+            />
           </select>
         </label>
 
@@ -493,6 +498,11 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     );
   }, [unit, summary, activeKy.namHienTai, selectedThangKt]);
 
+  const orderedMucDongs = useMemo(
+    () => partitionMucDongsByKy(activeMucDongs, activeKy.id).ordered,
+    [activeMucDongs, activeKy.id]
+  );
+
   // Các dòng SL_NAMTRUOC có cột đến năm (hết HSD) >= Y1 để hiển thị ở đợt trên cùng Tab 1
   const slNamTruocInY1 = useMemo(() => {
     if (!summary) return [];
@@ -532,7 +542,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
           namPs: activeKy.namHienTai,
           dotPs: 1,
           loaiPs: 'Tăng cấp thẻ',
-          mucDongId: activeMucDongs[0]?.id ?? '',
+          mucDongId: orderedMucDongs[0]?.id ?? '',
           soLuong: 1,
           tuThang: 1,
           tuNam: activeKy.namHienTai,
@@ -1177,6 +1187,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
             <div className="overflow-hidden rounded-xl border border-amber-300 shadow-sm">
               <AdjustmentPanel
                 title="Điều chỉnh bổ sung cho Số tổng toàn đơn vị"
+                kyId={activeKy.id}
                 y1={y1}
                 y2={y2}
                 separator={sep}
@@ -1186,7 +1197,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 hasExisting={summary.hasTongOverride}
                 initial={
                   unit.overrideTongDetail ?? {
-                    mucDongId: activeMucDongs[0]?.id ?? '',
+                    mucDongId: orderedMucDongs[0]?.id ?? '',
                     soTheY1: 0,
                     soTheY2: 0,
                     tienDtY1: 0,
@@ -1526,6 +1537,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                   {isEditingOverride && editable && (
                     <AdjustmentPanel
                       title={`Điều chỉnh bổ sung cho Đợt #${dot.stt}`}
+                      kyId={activeKy.id}
                       y1={y1}
                       y2={y2}
                       separator={sep}
@@ -1536,7 +1548,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                       initial={
                         dot.overrideDetail ?? {
                           mucDongId:
-                            dot.phatSinhs[0]?.mucDongId ?? activeMucDongs[0]?.id ?? '',
+                            dot.phatSinhs[0]?.mucDongId ?? orderedMucDongs[0]?.id ?? '',
                           soTheY1: 0,
                           soTheY2: 0,
                           tienDtY1: 0,
@@ -1947,11 +1959,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                     }
                                     className="rounded border border-sky-400 bg-white px-1.5 py-0.5"
                                   >
-                                    {activeMucDongs.map((m) => (
-                                      <option key={m.id} value={m.id}>
-                                        {formatCurrency(m.donGiaDt, sep)} ({Math.round(m.tyLeDt * 100)}%)
-                                      </option>
-                                    ))}
+                                    <MucDongOptions
+                                      mucDongs={activeMucDongs}
+                                      kyId={activeKy.id}
+                                      y1={y1}
+                                      separator={sep}
+                                    />
                                   </select>
                                 ) : (
                                   <span className="text-slate-700">
@@ -2288,7 +2301,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                             namPs: y1,
                             dotPs: 1,
                             loaiPs: 'Tăng cấp thẻ',
-                            mucDongId: activeMucDongs[0]?.id ?? '',
+                            mucDongId: orderedMucDongs[0]?.id ?? '',
                             soLuong: 1,
                             tuThang: 1,
                             tuNam: y1,

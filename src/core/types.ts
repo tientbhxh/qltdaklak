@@ -65,6 +65,7 @@ export interface MucDongConfig {
   donGiaNsDp: number;
   donGiaNsTong: number;
   donGiaTong: number;
+  appliedKyIds?: string[];
   isActive: boolean;
 }
 

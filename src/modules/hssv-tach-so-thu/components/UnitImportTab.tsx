@@ -13,6 +13,7 @@ import {
 import { formatCurrency } from '@core/math/decimal';
 import type { MucDongConfig, ThousandSeparator } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
+import { MucDongOptions } from './MucDongOptions';
 import { downloadUnitImportTemplate } from '../io/standard-importers';
 import {
   clearUnitImportCacheSource,
@@ -930,11 +931,12 @@ export function UnitImportTab({
                                     }`}
                                   >
                                     <option value="">-- Chọn mức đóng --</option>
-                                    {activeMucDongs.map((m) => (
-                                      <option key={m.id} value={m.id}>
-                                        {formatCurrency(m.donGiaDt, separator)} ({Math.round(m.tyLeDt * 100)}%)
-                                      </option>
-                                    ))}
+                                    <MucDongOptions
+                                      mucDongs={activeMucDongs}
+                                      kyId={kyId}
+                                      y1={y1}
+                                      separator={separator}
+                                    />
                                   </select>
                                 ) : (
                                   <span className="font-mono">

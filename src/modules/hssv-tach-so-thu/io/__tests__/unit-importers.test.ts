@@ -250,4 +250,40 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
       status: 'ready',
     });
   });
+
+  it('ưu tiên khớp mức đóng đã gắn với kỳ báo cáo hiện tại khi có 2 mức trùng đơn giá ĐT', async () => {
+    const mdKyOld: MucDongConfig = {
+      ...MUC_DONG_65,
+      id: 'md-65-old',
+      maMuc: 'HSSV_65_OLD',
+      appliedKyIds: ['ky-2024'],
+      nsnnRoundingMode: 'D03a-TS',
+    };
+    const mdKy2025: MucDongConfig = {
+      ...MUC_DONG_65,
+      id: 'md-65-2025',
+      maMuc: 'HSSV_65_2025',
+      appliedKyIds: [KY_2025.id, 'ky-2026'],
+      nsnnRoundingMode: 'B02a-TS',
+    };
+
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      ['Nguyen A', '000099', 2340000, 'BD0088A', 'TM', 35, '202509', '202509', 12, '202509000001', 'T'],
+    ]);
+    const d03Res = await parseUnitD03aFiles([{ name: 'D03a_Ky2025.xlsx', buffer: d03aBuf }], TARGET_UNIT);
+    expect(d03Res.fileError).toBeUndefined();
+
+    // Đặt mdKyOld đứng trước mdKy2025 trong danh sách để kiểm chứng cơ chế ưu tiên theo kỳ
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: d03Res.rows,
+      psTangGiamRows: [],
+      dstgThang12Rows: [],
+      unit: makeBaseUnit(),
+      mucDongs: [mdKyOld, mdKy2025],
+    });
+
+    expect(analysis.groups).toHaveLength(1);
+    expect(analysis.groups[0]?.mucDongId).toBe(mdKy2025.id);
+  });
 });

@@ -13,6 +13,7 @@ export interface CreateMucDongParams {
   nsnnRoundingMode?: 'D03a-TS' | 'B02a-TS';
   tyLeNsTw?: number; // VD: 0.30 | 0.50 (tương thích ngược)
   tyLeNsDp?: number; // VD: 0.05 (tương thích ngược)
+  appliedKyIds?: string[];
   isActive?: boolean;
 }
 
@@ -69,6 +70,10 @@ export function computeMucDongUnitPrices(params: CreateMucDongParams): MucDongCo
     }
   }
 
+  const normalizedKyIds = params.appliedKyIds?.length
+    ? Array.from(new Set(params.appliedKyIds.filter(Boolean)))
+    : undefined;
+
   return {
     id: params.id,
     kyId: params.kyId,
@@ -86,6 +91,39 @@ export function computeMucDongUnitPrices(params: CreateMucDongParams): MucDongCo
     donGiaNsDp,
     donGiaNsTong,
     donGiaTong,
+    ...(normalizedKyIds ? { appliedKyIds: normalizedKyIds } : {}),
     isActive: params.isActive ?? true,
+  };
+}
+
+/**
+ * Tách danh mục Mức đóng thành 2 nhóm theo Kỳ báo cáo `kyId` (Hướng 1):
+ * - `preferred`: các mức đã được gắn với kỳ `kyId` (đưa lên đầu danh sách)
+ * - `others`: các mức đóng còn lại
+ */
+export function partitionMucDongsByKy(
+  mucDongs: ReadonlyArray<MucDongConfig>,
+  kyId?: string
+): {
+  preferred: MucDongConfig[];
+  others: MucDongConfig[];
+  ordered: MucDongConfig[];
+} {
+  if (!kyId) {
+    return { preferred: [], others: [...mucDongs], ordered: [...mucDongs] };
+  }
+  const preferred: MucDongConfig[] = [];
+  const others: MucDongConfig[] = [];
+  for (const m of mucDongs) {
+    if (m.appliedKyIds?.includes(kyId)) {
+      preferred.push(m);
+    } else {
+      others.push(m);
+    }
+  }
+  return {
+    preferred,
+    others,
+    ordered: [...preferred, ...others],
   };
 }
