@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Check, Download, Pencil, Search, Upload, X } from 'lucide-react';
+import { Check, Download, Pencil, Search, Trash2, Upload, X } from 'lucide-react';
+import { useConfirm } from '@core/ui/ConfirmDialog';
 import { ImportPreviewModal, type ImportPreviewRow } from '@core/ui/ImportPreviewModal';
 import {
   downloadStandardTemplate,
@@ -14,8 +15,11 @@ export function MasterDataPage() {
     currentUser,
     updateSettings,
     upsertDonViAndAssignment,
+    deleteDonVi,
     applyStandardUnits,
   } = useAppStore();
+
+  const { askConfirm } = useConfirm();
 
   const isAdmin = currentUser?.role === 'admin';
   const sep = state.settings.thousandSeparator;
@@ -449,22 +453,55 @@ export function MasterDataPage() {
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingCode(dv.maDonVi);
-                              setEditDraft({
-                                maDonVi: dv.maDonVi,
-                                maDonViMoi: dv.maDonViMoi ?? '',
-                                tenDonVi: dv.tenDonVi,
-                                trangThai: dv.trangThai,
-                                chuyenQuanId: currentCqId,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
-                          >
-                            <Pencil className="h-3 w-3" /> Sửa
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCode(dv.maDonVi);
+                                setEditDraft({
+                                  maDonVi: dv.maDonVi,
+                                  maDonViMoi: dv.maDonViMoi ?? '',
+                                  tenDonVi: dv.tenDonVi,
+                                  trangThai: dv.trangThai,
+                                  chuyenQuanId: currentCqId,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                            >
+                              <Pencil className="h-3 w-3" /> Sửa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                askConfirm(
+                                  {
+                                    title: 'Xóa đơn vị khỏi danh mục',
+                                    message: `Bạn có chắc chắn muốn xóa đơn vị ${dv.maDonVi}${
+                                      dv.maDonViMoi ? ` / ${dv.maDonViMoi}` : ''
+                                    } (${dv.tenDonVi})? Toàn bộ phân công chuyên quản và dữ liệu đối chiếu của đơn vị này trong các kỳ báo cáo đang mở sẽ bị xóa.`,
+                                    confirmText: 'Xóa đơn vị',
+                                  },
+                                  () => {
+                                    const res = deleteDonVi(dv.maDonVi);
+                                    setImportMsg(
+                                      res.ok
+                                        ? {
+                                            ok: true,
+                                            text: `Đã xóa đơn vị ${dv.maDonVi} (${dv.tenDonVi}) khỏi danh mục dùng chung.`,
+                                          }
+                                        : {
+                                            ok: false,
+                                            text: res.error ?? 'Không thể xóa đơn vị.',
+                                          }
+                                    );
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3 w-3" /> Xóa
+                            </button>
+                          </div>
                         )}
                       </td>
                     )}

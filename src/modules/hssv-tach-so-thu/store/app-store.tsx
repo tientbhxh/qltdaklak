@@ -177,6 +177,7 @@ interface AppStoreContextValue {
     chuyenQuanId: string | null,
     originalMaDonVi?: string
   ) => { ok: boolean; error?: string };
+  deleteDonVi: (maDonVi: string) => { ok: boolean; error?: string };
 
   // Unit Operations
   upsertCum: (maDonVi: string, cum: CumDoiChieuInput) => void;
@@ -1433,6 +1434,51 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [currentUser, activeKy, state.donVis]
   );
 
+  const deleteDonVi = useCallback(
+    (maDonVi: string) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được xóa đơn vị.' };
+      }
+      const target = state.donVis.find((d) => d.maDonVi === maDonVi);
+      if (!target) {
+        return { ok: false, error: `Không tìm thấy đơn vị "${maDonVi}".` };
+      }
+      const kyLockedIds = new Set(
+        state.kyBaoCaos.filter((k) => k.trangThai === 'locked').map((k) => k.id)
+      );
+      const lockedRecords = state.donViKys.filter(
+        (d) =>
+          d.maDonVi === maDonVi &&
+          (d.trangThai === 'locked' || kyLockedIds.has(d.ky.id))
+      );
+      if (lockedRecords.length > 0) {
+        const years = Array.from(new Set(lockedRecords.map((r) => r.ky.namHienTai)))
+          .sort((a, b) => a - b)
+          .join(', ');
+        return {
+          ok: false,
+          error: `Đơn vị "${maDonVi}" đang khóa số liệu tại Kỳ báo cáo năm ${years}. Hãy mở khóa trước khi xóa.`,
+        };
+      }
+
+      setState((prev) => ({
+        ...prev,
+        donVis: prev.donVis.filter((d) => d.maDonVi !== maDonVi),
+        phanCongs: prev.phanCongs.filter((p) => p.maDonVi !== maDonVi),
+        donViKys: prev.donViKys.filter((d) => d.maDonVi !== maDonVi),
+        auditLogs: pushLog(
+          prev,
+          'delete',
+          'core_don_vi',
+          maDonVi,
+          `Xóa đơn vị ${target.tenDonVi}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentUser, state.donVis, state.kyBaoCaos, state.donViKys]
+  );
+
   const mutateActiveUnit = useCallback(
     (
       maDonVi: string,
@@ -2257,6 +2303,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     upsertReasonConfig,
     deleteReasonConfig,
     upsertDonViAndAssignment,
+    deleteDonVi,
     upsertCum,
     deleteCum,
     moveCum,
