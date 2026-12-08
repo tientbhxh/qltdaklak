@@ -1,0 +1,2296 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { idbGet, idbSet } from '@core/db/local-idb';
+import {
+  deleteCloudUnitDocs,
+  extractCloudConfig,
+  isSupabaseConfigured,
+  loadCloudState,
+  saveCloudConfig,
+  upsertCloudUnitDocs,
+  type CloudSnapshot,
+} from '@core/db/supabase-client';
+import type {
+  DonVi,
+  KyBaoCao,
+  MucDongConfig,
+  PhatSinhTypeConfig,
+  ReasonItemConfig,
+  SystemSettings,
+  ThuLaoRuleConfig,
+  UncTypeConfig,
+  UserProfile,
+  UserRole,
+  WorkflowStatus,
+} from '@core/types';
+import { computeMucDongUnitPrices, type CreateMucDongParams } from '../engine/muc-dong';
+import {
+  calculateUnitSummary,
+  carryForwardToNextPeriod,
+  resolveEffectiveSlNamTruoc,
+} from '../engine/unit-summary';
+import type { LegacyImportResult } from '../io/legacy-importer';
+import type {
+  C12ImportInput,
+  CumDoiChieuInput,
+  D11GiaiTrinhPsInput,
+  D11RecordInput,
+  DonViKyInput,
+  EngineContext,
+  NguyenNhanOnlyD11,
+  PhatSinhInput,
+  UncInput,
+  UnitSummaryResult,
+} from '../types';
+import {
+  createInitialSeedState,
+  type LocalAccountRecord,
+  type PersistedAppState,
+} from './seed-data';
+
+const IDB_KEY = 'qltdaklak_app_state_v2';
+const SESSION_USER_KEY = 'qltdaklak_session_user_id';
+
+export type CloudSyncStatus = 'local' | 'syncing' | 'synced' | 'error';
+
+function normalizeLoadedState(saved: PersistedAppState): PersistedAppState {
+  const seed = createInitialSeedState();
+  const migratedDept =
+    saved.settings?.departmentName === 'PHÒNG QUẢN LÝ THU - SỔ, THẺ'
+      ? 'PHÒNG QUẢN LÝ THU VÀ PHÁT TRIỂN NGƯỜI THAM GIA'
+      : saved.settings?.departmentName || seed.settings.departmentName;
+  const isLegacyThuLao = saved.thuLaoRules?.some((r) => r.id === 'tl-old-1') ?? true;
+  return {
+    ...seed,
+    ...saved,
+    kyBaoCaos: (saved.kyBaoCaos ?? seed.kyBaoCaos).map((k) => ({
+      ...k,
+      slNamTruocMode: k.slNamTruocMode ?? 'import',
+      sourceKyId: k.sourceKyId ?? null,
+    })),
+    thuLaoRules: isLegacyThuLao ? seed.thuLaoRules : saved.thuLaoRules,
+    uncTypes: saved.uncTypes?.length ? saved.uncTypes : seed.uncTypes,
+    phatSinhTypes: saved.phatSinhTypes?.length ? saved.phatSinhTypes : seed.phatSinhTypes,
+    reasonConfigs: saved.reasonConfigs?.length ? saved.reasonConfigs : seed.reasonConfigs,
+    settings: { ...seed.settings, ...saved.settings, departmentName: migratedDept },
+    donViKys: saved.donViKys ?? [],
+  };
+}
+
+function serializeConfigForDiff(s: PersistedAppState): string {
+  return JSON.stringify({ ...extractCloudConfig(s), activeKyId: '' });
+}
+
+function buildUnitSnapshotMap(donViKys: ReadonlyArray<DonViKyInput>): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const d of donViKys) {
+    m.set(`${d.ky.id}::${d.maDonVi}`, JSON.stringify(d));
+  }
+  return m;
+}
+
+function hydrateStateFromCloud(
+  cloud: CloudSnapshot,
+  preferredActiveKyId?: string
+): PersistedAppState | null {
+  if (!cloud.config) return null;
+  const reconstructed: PersistedAppState = {
+    ...cloud.config,
+    donViKys: cloud.unitDocs.map((u) => u.payload),
+  };
+  const normalized = normalizeLoadedState(reconstructed);
+  if (
+    preferredActiveKyId &&
+    normalized.kyBaoCaos.some((k) => k.id === preferredActiveKyId)
+  ) {
+    normalized.activeKyId = preferredActiveKyId;
+  } else if (!normalized.kyBaoCaos.some((k) => k.id === normalized.activeKyId)) {
+    normalized.activeKyId = normalized.kyBaoCaos[0]?.id ?? '';
+  }
+  return normalized;
+}
+
+interface AppStoreContextValue {
+  ready: boolean;
+  cloudStatus: CloudSyncStatus;
+  cloudError: string | null;
+  syncFromCloud: () => Promise<void>;
+  state: PersistedAppState;
+  currentUser: UserProfile | null;
+  activeKy: KyBaoCao;
+  activeMucDongs: MucDongConfig[];
+  activeDonViKys: DonViKyInput[];
+  unitSummaries: UnitSummaryResult[];
+  summaryMap: Map<string, UnitSummaryResult>;
+  engineContext: EngineContext;
+
+  // Auth & RBAC
+  login: (username: string, password: string) => { ok: boolean; error?: string };
+  logout: () => void;
+  changePassword: (oldPass: string, newPass: string) => { ok: boolean; error?: string };
+  switchTestUser: (userId: string) => void;
+  canEditUnit: (maDonVi: string) => boolean;
+
+  // Admin: Accounts & Settings
+  updateSettings: (patch: Partial<SystemSettings>) => void;
+  createAccount: (params: {
+    username: string;
+    fullName: string;
+    role: UserRole;
+    password: string;
+  }) => { ok: boolean; error?: string };
+  toggleAccountActive: (userId: string) => void;
+  resetAccountPassword: (userId: string, newPassword: string) => void;
+  deleteAccount: (userId: string) => { ok: boolean; error?: string };
+  updateAccountRole: (userId: string, newRole: UserRole) => { ok: boolean; error?: string };
+
+  // Admin: Master Data & Periods
+  setActiveKyId: (kyId: string) => void;
+  createNextPeriod: (
+    namHienTai: number,
+    slNamTruocMode?: 'carry_forward' | 'import',
+    carryForwardFromKyId?: string
+  ) => { ok: boolean; kyId?: string; error?: string };
+  updatePeriod: (
+    kyId: string,
+    params: {
+      namHienTai: number;
+      slNamTruocMode: 'carry_forward' | 'import';
+      sourceKyId?: string | null;
+    }
+  ) => { ok: boolean; error?: string };
+  togglePeriodLock: (kyId: string, locked: boolean) => { ok: boolean; error?: string };
+  deletePeriod: (kyId: string) => { ok: boolean; error?: string };
+  upsertMucDong: (params: CreateMucDongParams) => void;
+  deleteMucDong: (id: string) => void;
+  upsertThuLaoRule: (rule: ThuLaoRuleConfig) => void;
+  deleteThuLaoRule: (id: string) => void;
+  upsertThuLaoGroup: (groupId: string, rules: ThuLaoRuleConfig[]) => void;
+  deleteThuLaoGroup: (groupId: string) => void;
+  upsertUncType: (item: UncTypeConfig) => void;
+  deleteUncType: (id: string) => void;
+  upsertPhatSinhType: (item: PhatSinhTypeConfig) => void;
+  deletePhatSinhType: (id: string) => void;
+  upsertReasonConfig: (item: ReasonItemConfig) => void;
+  deleteReasonConfig: (id: string) => void;
+  upsertDonViAndAssignment: (
+    dv: DonVi,
+    chuyenQuanId: string | null,
+    originalMaDonVi?: string
+  ) => { ok: boolean; error?: string };
+
+  // Unit Operations
+  upsertCum: (maDonVi: string, cum: CumDoiChieuInput) => void;
+  deleteCum: (maDonVi: string, cumId: string) => void;
+  moveCum: (maDonVi: string, cumId: string, direction: 'up' | 'down') => void;
+  moveUncToCum: (maDonVi: string, fromCumId: string, uncId: string, toCumId: string) => void;
+  movePhatSinhToCum: (maDonVi: string, fromCumId: string, psId: string, toCumId: string) => void;
+  appendImportedUncs: (maDonVi: string, uncs: Array<Omit<UncInput, 'id'>>) => number;
+  appendImportedPhatSinhRows: (
+    maDonVi: string,
+    rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>
+  ) => number;
+  updateCsskbdMonths: (maDonVi: string, months: boolean[]) => void;
+  updateUnitManualFields: (
+    maDonVi: string,
+    patch: Partial<
+      Pick<
+        DonViKyInput,
+        | 'csskbdTreEmNoiTinh'
+        | 'csskbdTreEmNgoaiTinh'
+        | 'csskbdKhacNoiTinh'
+        | 'csskbdKhacNgoaiTinh'
+        | 'csskbdDaChi'
+        | 'thuLaoDaChi'
+        | 'thuLaoDieuChinh'
+        | 'thuLaoDieuChinhLyDo'
+        | 'overrideTongP'
+        | 'overrideTongQ'
+        | 'overrideTongReason'
+        | 'overrideTongDetail'
+      >
+    >
+  ) => void;
+  updateD11Annotation: (
+    maDonVi: string,
+    namPs: number,
+    thangPs: number,
+    dotPs: number,
+    kind: 'only_d11' | 'ps_side',
+    nguyenNhan: string,
+    thuyetMinh?: string
+  ) => void;
+  toggleD11ChiTheoD11: (maDonVi: string, dotKey: string, useD11: boolean) => void;
+  transitionUnitStatus: (maDonVi: string, nextStatus: WorkflowStatus, reason?: string) => void;
+
+  // Imports & Backup
+  applyLegacyImport: (res: LegacyImportResult) => void;
+  applyStandardSlNamTruoc: (byUnit: Map<string, PhatSinhInput[]>, targetKyId?: string) => number;
+  syncSlNamTruocFromSourceKy: (
+    kyId?: string
+  ) => { ok: boolean; rowCount?: number; unitCount?: number; error?: string };
+  applyStandardD11: (byUnit: Map<string, D11RecordInput[]>) => number;
+  applyStandardC12: (byUnit: Map<string, C12ImportInput[]>) => number;
+  applyStandardDaChi: (
+    byUnit: Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>
+  ) => number;
+  applyStandardDaTrichCsskbd: (byUnit: Map<string, number>) => number;
+  applyStandardDaChiThuLao: (byUnit: Map<string, number>) => number;
+  updateUnitSlNamTruoc: (maDonVi: string, rows: PhatSinhInput[]) => void;
+  updateUnitD11Records: (maDonVi: string, rows: D11RecordInput[]) => void;
+  updateUnitC12Imports: (maDonVi: string, rows: C12ImportInput[]) => void;
+  clearImportTabData: (
+    tab: 'sl_nam_truoc' | 'd11' | 'c12' | 'da_trich_csskbd' | 'da_chi_thu_lao',
+    options?: { thangKt?: number }
+  ) => void;
+  applyStandardUnits: (
+    rows: Array<{
+      maDonVi: string;
+      maDonViMoi?: string;
+      tenDonVi: string;
+      chuyenQuanUsername: string;
+      trangThai: 'active' | 'merged' | 'dissolved';
+      ghiChu?: string;
+    }>
+  ) => number;
+  restoreFullBackup: (jsonText: string) => { ok: boolean; error?: string };
+  resetDemoData: () => void;
+}
+
+const AppStoreContext = createContext<AppStoreContextValue | null>(null);
+
+export function AppStoreProvider({ children }: { children: React.ReactNode }) {
+  const [ready, setReady] = useState(false);
+  const [state, setState] = useState<PersistedAppState>(() => createInitialSeedState());
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(() =>
+    isSupabaseConfigured ? 'syncing' : 'local'
+  );
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const cloudReadyRef = useRef(false);
+  const lastConfigSnapRef = useRef<string>('');
+  const lastUnitsSnapRef = useRef<Map<string, string>>(new Map());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(SESSION_USER_KEY) ?? 'usr_admin';
+    } catch {
+      return 'usr_admin';
+    }
+  });
+  const currentUsernameRef = useRef<string | null>(null);
+  currentUsernameRef.current =
+    state.accounts.find((a) => a.profile.id === currentUserId)?.profile.username ?? null;
+
+  const recordCloudSnapshot = useCallback((s: PersistedAppState) => {
+    lastConfigSnapRef.current = serializeConfigForDiff(s);
+    lastUnitsSnapRef.current = buildUnitSnapshotMap(s.donViKys);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const saved = await idbGet<PersistedAppState>(IDB_KEY);
+      if (!mounted) return;
+      const localState =
+        saved && saved.version === 1 && saved.kyBaoCaos?.length > 0
+          ? normalizeLoadedState(saved)
+          : createInitialSeedState();
+
+      if (!isSupabaseConfigured) {
+        setState(localState);
+        setCloudStatus('local');
+        setReady(true);
+        return;
+      }
+
+      setCloudStatus('syncing');
+      try {
+        const cloud = await loadCloudState();
+        if (!mounted) return;
+        const fromCloud = hydrateStateFromCloud(cloud, localState.activeKyId);
+        if (fromCloud) {
+          recordCloudSnapshot(fromCloud);
+          cloudReadyRef.current = true;
+          setState(fromCloud);
+          void idbSet(IDB_KEY, fromCloud);
+          setCloudStatus('synced');
+          setCloudError(null);
+        } else {
+          // Lần khởi tạo đầu tiên khi Supabase chưa có dữ liệu -> đẩy bản hiện tại lên Cloud
+          await saveCloudConfig(extractCloudConfig(localState), 'system_init');
+          await upsertCloudUnitDocs(
+            localState.donViKys.map((d) => ({
+              kyId: d.ky.id,
+              maDonVi: d.maDonVi,
+              payload: d,
+            })),
+            'system_init'
+          );
+          if (!mounted) return;
+          recordCloudSnapshot(localState);
+          cloudReadyRef.current = true;
+          setState(localState);
+          void idbSet(IDB_KEY, localState);
+          setCloudStatus('synced');
+          setCloudError(null);
+        }
+      } catch (err) {
+        if (!mounted) return;
+        recordCloudSnapshot(localState);
+        cloudReadyRef.current = true;
+        setState(localState);
+        setCloudStatus('error');
+        setCloudError(err instanceof Error ? err.message : 'Lỗi kết nối Supabase');
+      } finally {
+        if (mounted) setReady(true);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [recordCloudSnapshot]);
+
+  useEffect(() => {
+    if (!ready) return;
+    void idbSet(IDB_KEY, state);
+
+    if (!isSupabaseConfigured || !cloudReadyRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      const nextCfg = serializeConfigForDiff(state);
+      const nextUnits = buildUnitSnapshotMap(state.donViKys);
+      const cfgChanged = nextCfg !== lastConfigSnapRef.current;
+
+      const changedDocs: Array<{ kyId: string; maDonVi: string; payload: DonViKyInput }> = [];
+      for (const d of state.donViKys) {
+        const key = `${d.ky.id}::${d.maDonVi}`;
+        if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
+          changedDocs.push({ kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
+        }
+      }
+
+      const deletedKeys: Array<{ kyId: string; maDonVi: string }> = [];
+      for (const prevKey of lastUnitsSnapRef.current.keys()) {
+        if (!nextUnits.has(prevKey)) {
+          const idx = prevKey.indexOf('::');
+          if (idx > 0) {
+            deletedKeys.push({
+              kyId: prevKey.slice(0, idx),
+              maDonVi: prevKey.slice(idx + 2),
+            });
+          }
+        }
+      }
+
+      if (!cfgChanged && changedDocs.length === 0 && deletedKeys.length === 0) {
+        return;
+      }
+
+      setCloudStatus('syncing');
+      try {
+        const actor = currentUsernameRef.current;
+        if (cfgChanged) {
+          await saveCloudConfig(extractCloudConfig(state), actor);
+        }
+        if (changedDocs.length > 0) {
+          await upsertCloudUnitDocs(changedDocs, actor);
+        }
+        if (deletedKeys.length > 0) {
+          await deleteCloudUnitDocs(deletedKeys);
+        }
+        lastConfigSnapRef.current = nextCfg;
+        lastUnitsSnapRef.current = nextUnits;
+        setCloudStatus('synced');
+        setCloudError(null);
+      } catch (err) {
+        setCloudStatus('error');
+        setCloudError(err instanceof Error ? err.message : 'Lỗi đồng bộ Supabase');
+      }
+    }, 600);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [ready, state]);
+
+  const syncFromCloud = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setCloudStatus('local');
+      return;
+    }
+    setCloudStatus('syncing');
+    try {
+      const cloud = await loadCloudState();
+      const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
+      if (fromCloud) {
+        recordCloudSnapshot(fromCloud);
+        setState(fromCloud);
+        void idbSet(IDB_KEY, fromCloud);
+      }
+      setCloudStatus('synced');
+      setCloudError(null);
+    } catch (err) {
+      setCloudStatus('error');
+      setCloudError(err instanceof Error ? err.message : 'Không tải được dữ liệu từ Supabase');
+    }
+  }, [recordCloudSnapshot]);
+
+  const currentUser = useMemo(() => {
+    if (!currentUserId) return null;
+    return (
+      state.accounts.find((a) => a.profile.id === currentUserId && a.profile.isActive)?.profile ??
+      null
+    );
+  }, [state.accounts, currentUserId]);
+
+  const activeKy = useMemo(() => {
+    return state.kyBaoCaos.find((k) => k.id === state.activeKyId) ?? state.kyBaoCaos[0]!;
+  }, [state.kyBaoCaos, state.activeKyId]);
+
+  // Danh mục mức đóng dùng chung cho tất cả các năm học
+  const activeMucDongs = useMemo(() => {
+    const seen = new Set<string>();
+    const list: MucDongConfig[] = [];
+    for (const m of state.mucDongs) {
+      if (!m.isActive) continue;
+      if (seen.has(m.maMuc)) continue;
+      seen.add(m.maMuc);
+      list.push(m);
+    }
+    return list;
+  }, [state.mucDongs]);
+
+  const activeDonViKys = useMemo(() => {
+    const units = state.donViKys.filter((d) => d.ky.id === activeKy.id);
+    if (
+      activeKy.trangThai === 'locked' ||
+      activeKy.slNamTruocMode !== 'carry_forward' ||
+      !activeKy.sourceKyId
+    ) {
+      return units;
+    }
+    return units.map((d) => ({
+      ...d,
+      slNamTruoc: resolveEffectiveSlNamTruoc(
+        activeKy.id,
+        d.maDonVi,
+        state.kyBaoCaos,
+        state.donViKys
+      ),
+    }));
+  }, [
+    state.donViKys,
+    state.kyBaoCaos,
+    activeKy.id,
+    activeKy.trangThai,
+    activeKy.slNamTruocMode,
+    activeKy.sourceKyId,
+  ]);
+
+  const engineContext = useMemo<EngineContext>(() => {
+    const map = new Map<string, MucDongConfig>();
+    for (const m of state.mucDongs) {
+      map.set(m.id, m);
+    }
+    return {
+      mucDongMap: map,
+      thuLaoRules: state.thuLaoRules,
+      uncTypes: state.uncTypes,
+      phatSinhTypes: state.phatSinhTypes,
+      defaultEffectiveDate: `${activeKy.namHienTai}-01-01`,
+    };
+  }, [state.mucDongs, state.thuLaoRules, state.uncTypes, state.phatSinhTypes, activeKy.namHienTai]);
+
+  const unitSummaries = useMemo(() => {
+    return activeDonViKys.map((u) => {
+      const months = Array.from(
+        new Set([12, ...u.c12Imports.map((c) => c.thangKt)])
+      );
+      return calculateUnitSummary(u, engineContext, months);
+    });
+  }, [activeDonViKys, engineContext]);
+
+  const summaryMap = useMemo(() => {
+    const m = new Map<string, UnitSummaryResult>();
+    for (const s of unitSummaries) {
+      m.set(s.maDonVi, s);
+    }
+    return m;
+  }, [unitSummaries]);
+
+  const pushLog = (
+    prev: PersistedAppState,
+    action: PersistedAppState['auditLogs'][number]['action'],
+    entityTable: string,
+    entityId: string,
+    reason?: string
+  ): PersistedAppState['auditLogs'] => {
+    const entry = {
+      id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: currentUser?.id ?? null,
+      username: currentUser?.username ?? null,
+      moduleCode: entityTable.startsWith('core_') ? 'core' : 'hssv-tach-so-thu',
+      entityTable,
+      entityId,
+      action,
+      reason,
+      createdAt: new Date().toISOString(),
+    };
+    return [entry, ...prev.auditLogs].slice(0, 500);
+  };
+
+  const canEditUnit = useCallback(
+    (maDonVi: string) => {
+      if (!currentUser) return false;
+      if (activeKy.trangThai === 'locked') return false;
+      const dvk = activeDonViKys.find((d) => d.maDonVi === maDonVi);
+      if (!dvk) return false;
+      if (currentUser.role === 'admin') return dvk.trangThai !== 'locked';
+      if (currentUser.role === 'leader') return false;
+      if (dvk.trangThai !== 'draft') return false;
+      const assigned =
+        state.phanCongs.find((p) => p.kyId === activeKy.id && p.maDonVi === maDonVi) ??
+        state.phanCongs.find((p) => p.maDonVi === maDonVi);
+      return assigned?.chuyenQuanId === currentUser.id;
+    },
+    [currentUser, activeKy.id, activeKy.trangThai, activeDonViKys, state.phanCongs]
+  );
+
+  const login = useCallback(
+    (username: string, password: string) => {
+      const clean = username.trim().toLowerCase();
+      const acc = state.accounts.find((a) => a.profile.username.toLowerCase() === clean);
+      if (!acc) return { ok: false, error: 'Tên đăng nhập không tồn tại.' };
+      if (!acc.profile.isActive) return { ok: false, error: 'Tài khoản đã bị khóa.' };
+      if (acc.password !== password) return { ok: false, error: 'Mật khẩu không chính xác.' };
+      setCurrentUserId(acc.profile.id);
+      try {
+        localStorage.setItem(SESSION_USER_KEY, acc.profile.id);
+      } catch {
+        // ignore
+      }
+      return { ok: true };
+    },
+    [state.accounts]
+  );
+
+  const logout = useCallback(() => {
+    setCurrentUserId(null);
+    try {
+      localStorage.removeItem(SESSION_USER_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const changePassword = useCallback(
+    (oldPass: string, newPass: string) => {
+      if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+      if (newPass.length < 4) return { ok: false, error: 'Mật khẩu mới tối thiểu 4 ký tự.' };
+      const acc = state.accounts.find((a) => a.profile.id === currentUser.id);
+      if (!acc || acc.password !== oldPass) {
+        return { ok: false, error: 'Mật khẩu hiện tại không đúng.' };
+      }
+      setState((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.profile.id === currentUser.id
+            ? {
+                ...a,
+                password: newPass,
+                profile: { ...a.profile, mustChangePassword: false },
+              }
+            : a
+        ),
+        auditLogs: pushLog(prev, 'update', 'core_profiles', currentUser.username, 'Tự đổi mật khẩu'),
+      }));
+      return { ok: true };
+    },
+    [currentUser, state.accounts]
+  );
+
+  const switchTestUser = useCallback((userId: string) => {
+    setCurrentUserId(userId);
+    try {
+      localStorage.setItem(SESSION_USER_KEY, userId);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const updateSettings = useCallback(
+    (patch: Partial<SystemSettings>) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...patch },
+        auditLogs: pushLog(prev, 'update', 'core_system_settings', '1', 'Cập nhật cấu hình hệ thống'),
+      }));
+    },
+    [currentUser]
+  );
+
+  const createAccount = useCallback(
+    (params: { username: string; fullName: string; role: UserRole; password: string }) => {
+      if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được tạo tài khoản.' };
+      const clean = params.username.trim();
+      if (!clean) return { ok: false, error: 'Username không được trống.' };
+      if (state.accounts.some((a) => a.profile.username.toLowerCase() === clean.toLowerCase())) {
+        return { ok: false, error: `Username "${clean}" đã tồn tại.` };
+      }
+      const id = `usr_${clean.toLowerCase()}_${Date.now().toString(36)}`;
+      setState((prev) => ({
+        ...prev,
+        accounts: [
+          ...prev.accounts,
+          {
+            profile: {
+              id,
+              username: clean,
+              fullName: params.fullName.trim() || clean,
+              role: params.role,
+              mustChangePassword: true,
+              isActive: true,
+            },
+            password: params.password || '123456',
+          },
+        ],
+        auditLogs: pushLog(prev, 'create', 'core_profiles', clean, `Cấp tài khoản (${params.role})`),
+      }));
+      return { ok: true };
+    },
+    [currentUser, state.accounts]
+  );
+
+  const toggleAccountActive = useCallback(
+    (userId: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.profile.id === userId
+            ? { ...a, profile: { ...a.profile, isActive: !a.profile.isActive } }
+            : a
+        ),
+        auditLogs: pushLog(prev, 'update', 'core_profiles', userId, 'Đổi trạng thái hoạt động tài khoản'),
+      }));
+    },
+    [currentUser]
+  );
+
+  const resetAccountPassword = useCallback(
+    (userId: string, newPassword: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.profile.id === userId
+            ? {
+                ...a,
+                password: newPassword,
+                profile: { ...a.profile, mustChangePassword: true },
+              }
+            : a
+        ),
+        auditLogs: pushLog(prev, 'update', 'core_profiles', userId, 'Admin đặt lại mật khẩu'),
+      }));
+    },
+    [currentUser]
+  );
+
+  const deleteAccount = useCallback(
+    (userId: string) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được xóa tài khoản.' };
+      }
+      const target = state.accounts.find((a) => a.profile.id === userId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy tài khoản.' };
+      }
+      if (
+        target.profile.role === 'admin' ||
+        target.profile.username.toLowerCase() === 'admin' ||
+        target.profile.id === currentUser.id
+      ) {
+        return { ok: false, error: 'Không thể xóa tài khoản Admin.' };
+      }
+      const removedUsername = target.profile.username.toLowerCase();
+      setState((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.profile.id !== userId),
+        phanCongs: prev.phanCongs.filter((p) => p.chuyenQuanId !== userId),
+        donViKys: prev.donViKys.map((u) =>
+          u.chuyenQuanUsername?.toLowerCase() === removedUsername
+            ? { ...u, chuyenQuanUsername: undefined }
+            : u
+        ),
+        auditLogs: pushLog(
+          prev,
+          'delete',
+          'core_profiles',
+          target.profile.username,
+          `Xóa tài khoản (${target.profile.role})`
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentUser, state.accounts]
+  );
+
+  const updateAccountRole = useCallback(
+    (userId: string, newRole: UserRole) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được đổi vai trò tài khoản.' };
+      }
+      const target = state.accounts.find((a) => a.profile.id === userId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy tài khoản.' };
+      }
+      if (
+        target.profile.username.toLowerCase() === 'admin' ||
+        target.profile.id === currentUser.id
+      ) {
+        return {
+          ok: false,
+          error: 'Không thể thay đổi vai trò của tài khoản admin mặc định hoặc chính bạn.',
+        };
+      }
+      if (target.profile.role === newRole) {
+        return { ok: true };
+      }
+      setState((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.profile.id === userId
+            ? { ...a, profile: { ...a.profile, role: newRole } }
+            : a
+        ),
+        auditLogs: pushLog(
+          prev,
+          'update',
+          'core_profiles',
+          target.profile.username,
+          `Đổi vai trò: ${target.profile.role} -> ${newRole}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentUser, state.accounts]
+  );
+
+  const setActiveKyId = useCallback((kyId: string) => {
+    setState((prev) => ({ ...prev, activeKyId: kyId }));
+  }, []);
+
+  const createNextPeriod = useCallback(
+    (
+      namHienTai: number,
+      slNamTruocMode: 'carry_forward' | 'import' = 'carry_forward',
+      carryForwardFromKyId?: string
+    ) => {
+      if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được tạo kỳ báo cáo mới.' };
+      if (!Number.isFinite(namHienTai) || namHienTai < 2000 || namHienTai > 2100) {
+        return { ok: false, error: 'Năm báo cáo (Y1) không hợp lệ.' };
+      }
+      const maKy = `${namHienTai}-${namHienTai + 1}`;
+      if (state.kyBaoCaos.some((k) => k.maKy === maKy || k.namHienTai === namHienTai)) {
+        return { ok: false, error: `Kỳ báo cáo năm ${namHienTai} đã tồn tại.` };
+      }
+      const newKy: KyBaoCao = {
+        id: `ky-${maKy}`,
+        maKy,
+        namHienTai,
+        namSau: namHienTai + 1,
+        trangThai: 'open',
+        slNamTruocMode,
+        sourceKyId: slNamTruocMode === 'carry_forward' ? carryForwardFromKyId ?? null : null,
+      };
+
+      setState((prev) => {
+        const sourceKyId =
+          slNamTruocMode === 'carry_forward' ? carryForwardFromKyId ?? prev.activeKyId : undefined;
+        const sourceUnits = sourceKyId
+          ? prev.donViKys.filter((d) => d.ky.id === sourceKyId)
+          : [];
+        const sourceUnitMap = new Map(sourceUnits.map((u) => [u.maDonVi, u]));
+
+        const globalCqMap = new Map<string, string>();
+        for (const p of prev.phanCongs) {
+          if (!globalCqMap.has(p.maDonVi)) globalCqMap.set(p.maDonVi, p.chuyenQuanId);
+        }
+
+        const clonedPhanCongs = prev.donVis
+          .filter((dv) => globalCqMap.has(dv.maDonVi))
+          .map((dv) => ({
+            id: `pc_${newKy.id}_${dv.maDonVi}`,
+            kyId: newKy.id,
+            maDonVi: dv.maDonVi,
+            chuyenQuanId: globalCqMap.get(dv.maDonVi)!,
+          }));
+
+        const newUnits: DonViKyInput[] = prev.donVis.map((dv) => {
+          const src = sourceUnitMap.get(dv.maDonVi);
+          const cqId = globalCqMap.get(dv.maDonVi);
+          const cqUser = cqId
+            ? prev.accounts.find((a) => a.profile.id === cqId)?.profile.username
+            : src?.chuyenQuanUsername;
+          const initialSlNamTruoc =
+            slNamTruocMode === 'carry_forward' && sourceKyId && src
+              ? carryForwardToNextPeriod(
+                  {
+                    ...src,
+                    slNamTruoc: resolveEffectiveSlNamTruoc(
+                      sourceKyId,
+                      dv.maDonVi,
+                      prev.kyBaoCaos,
+                      prev.donViKys
+                    ),
+                  },
+                  namHienTai
+                )
+              : [];
+          return {
+            ky: newKy,
+            maDonVi: dv.maDonVi,
+            maDonViMoi: dv.maDonViMoi,
+            tenDonVi: dv.tenDonVi,
+            chuyenQuanUsername: cqUser,
+            csskbdThang: Array<boolean>(12).fill(false),
+            tyLeCsskbd: src?.tyLeCsskbd ?? 0.05,
+            csskbdTreEmNoiTinh: 0,
+            csskbdTreEmNgoaiTinh: 0,
+            csskbdKhacNoiTinh: 0,
+            csskbdKhacNgoaiTinh: 0,
+            csskbdDaChi: 0,
+            thuLaoDaChi: 0,
+            thuLaoDieuChinh: 0,
+            trangThai: 'draft',
+            cums: [],
+            slNamTruoc: initialSlNamTruoc,
+            d11Records: [],
+            c12Imports: [],
+          };
+        });
+
+        return {
+          ...prev,
+          kyBaoCaos: [...prev.kyBaoCaos, newKy],
+          activeKyId: newKy.id,
+          phanCongs: [...prev.phanCongs, ...clonedPhanCongs],
+          donViKys: [...prev.donViKys, ...newUnits],
+          auditLogs: pushLog(
+            prev,
+            'create',
+            'core_ky_bao_cao',
+            maKy,
+            slNamTruocMode === 'carry_forward'
+              ? `Tạo kỳ báo cáo năm ${namHienTai} (nguồn: tải từ kỳ báo cáo năm trước)`
+              : `Tạo kỳ báo cáo năm ${namHienTai} (nguồn: Import DS năm trước)`
+          ),
+        };
+      });
+
+      return { ok: true, kyId: newKy.id };
+    },
+    [currentUser, state.kyBaoCaos]
+  );
+
+  const updatePeriod = useCallback(
+    (
+      kyId: string,
+      params: {
+        namHienTai: number;
+        slNamTruocMode: 'carry_forward' | 'import';
+        sourceKyId?: string | null;
+      }
+    ) => {
+      if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được sửa kỳ báo cáo.' };
+      const existingKy = state.kyBaoCaos.find((k) => k.id === kyId);
+      if (existingKy?.trangThai === 'locked') {
+        return { ok: false, error: 'Kỳ báo cáo đã khóa số liệu. Hãy mở khóa kỳ trước khi sửa.' };
+      }
+      if (!Number.isFinite(params.namHienTai) || params.namHienTai < 2000 || params.namHienTai > 2100) {
+        return { ok: false, error: 'Năm báo cáo (Y1) không hợp lệ.' };
+      }
+      const nextMaKy = `${params.namHienTai}-${params.namHienTai + 1}`;
+      if (state.kyBaoCaos.some((k) => k.id !== kyId && k.namHienTai === params.namHienTai)) {
+        return { ok: false, error: `Kỳ báo cáo năm ${params.namHienTai} đã tồn tại.` };
+      }
+
+      setState((prev) => {
+        const target = prev.kyBaoCaos.find((k) => k.id === kyId);
+        if (!target) return prev;
+        const updatedKy: KyBaoCao = {
+          ...target,
+          maKy: nextMaKy,
+          namHienTai: params.namHienTai,
+          namSau: params.namHienTai + 1,
+          slNamTruocMode: params.slNamTruocMode,
+          sourceKyId:
+            params.slNamTruocMode === 'carry_forward' ? params.sourceKyId ?? null : null,
+        };
+
+        const nextKyBaoCaos = prev.kyBaoCaos.map((k) => (k.id === kyId ? updatedKy : k));
+        const baseDonViKys = prev.donViKys.map((d) =>
+          d.ky.id === kyId ? { ...d, ky: updatedKy } : d
+        );
+        const syncedDonViKys =
+          updatedKy.trangThai !== 'locked' &&
+          updatedKy.slNamTruocMode === 'carry_forward' &&
+          updatedKy.sourceKyId
+            ? baseDonViKys.map((d) =>
+                d.ky.id === kyId
+                  ? {
+                      ...d,
+                      slNamTruoc: resolveEffectiveSlNamTruoc(
+                        kyId,
+                        d.maDonVi,
+                        nextKyBaoCaos,
+                        baseDonViKys
+                      ),
+                    }
+                  : d
+              )
+            : baseDonViKys;
+
+        return {
+          ...prev,
+          kyBaoCaos: nextKyBaoCaos,
+          donViKys: syncedDonViKys,
+          auditLogs: pushLog(prev, 'update', 'core_ky_bao_cao', nextMaKy, 'Cập nhật kỳ báo cáo & nguồn năm trước'),
+        };
+      });
+
+      return { ok: true };
+    },
+    [currentUser, state.kyBaoCaos]
+  );
+
+  const togglePeriodLock = useCallback(
+    (kyId: string, locked: boolean) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được khóa/mở khóa kỳ báo cáo.' };
+      }
+      const target = state.kyBaoCaos.find((k) => k.id === kyId);
+      if (!target) return { ok: false, error: 'Không tìm thấy kỳ báo cáo.' };
+      const nextStatus: KyBaoCao['trangThai'] = locked ? 'locked' : 'open';
+      setState((prev) => {
+        const currentTarget = prev.kyBaoCaos.find((k) => k.id === kyId);
+        const frozenSlByUnit = new Map<string, PhatSinhInput[]>();
+        if (
+          locked &&
+          currentTarget &&
+          currentTarget.slNamTruocMode === 'carry_forward' &&
+          currentTarget.sourceKyId
+        ) {
+          for (const d of prev.donViKys) {
+            if (d.ky.id === kyId) {
+              frozenSlByUnit.set(
+                d.maDonVi,
+                resolveEffectiveSlNamTruoc(kyId, d.maDonVi, prev.kyBaoCaos, prev.donViKys)
+              );
+            }
+          }
+        }
+        return {
+          ...prev,
+          kyBaoCaos: prev.kyBaoCaos.map((k) =>
+            k.id === kyId ? { ...k, trangThai: nextStatus } : k
+          ),
+          donViKys: prev.donViKys.map((d) =>
+            d.ky.id === kyId
+              ? {
+                  ...d,
+                  ky: { ...d.ky, trangThai: nextStatus },
+                  slNamTruoc: frozenSlByUnit.has(d.maDonVi)
+                    ? frozenSlByUnit.get(d.maDonVi)!
+                    : d.slNamTruoc,
+                }
+              : d
+          ),
+          auditLogs: pushLog(
+            prev,
+            locked ? 'lock' : 'unlock',
+            'core_ky_bao_cao',
+            target.maKy,
+            locked
+              ? `Khóa số liệu Kỳ báo cáo năm ${target.namHienTai}`
+              : `Mở khóa số liệu Kỳ báo cáo năm ${target.namHienTai}`
+          ),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser, state.kyBaoCaos]
+  );
+
+  const syncSlNamTruocFromSourceKy = useCallback(
+    (kyId?: string) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được tải dữ liệu từ kỳ báo cáo năm trước.' };
+      }
+      const targetKyId = kyId ?? activeKy.id;
+      const targetKy = state.kyBaoCaos.find((k) => k.id === targetKyId);
+      if (!targetKy) {
+        return { ok: false, error: 'Không tìm thấy kỳ báo cáo đích.' };
+      }
+      if (targetKy.trangThai === 'locked') {
+        return {
+          ok: false,
+          error: `Kỳ báo cáo năm ${targetKy.namHienTai} đã khóa số liệu. Hãy mở khóa trước khi tải lại.`,
+        };
+      }
+      if (targetKy.slNamTruocMode !== 'carry_forward') {
+        return {
+          ok: false,
+          error: `Kỳ báo cáo năm ${targetKy.namHienTai} đang cấu hình nguồn Import Excel, không ở chế độ lấy từ kỳ báo cáo năm trước.`,
+        };
+      }
+      const srcKy = targetKy.sourceKyId
+        ? state.kyBaoCaos.find((k) => k.id === targetKy.sourceKyId)
+        : undefined;
+      if (!srcKy) {
+        return {
+          ok: false,
+          error: `Chưa chọn kỳ báo cáo nguồn trong Tham số cho kỳ báo cáo năm ${targetKy.namHienTai}.`,
+        };
+      }
+
+      const sourceUnits = state.donViKys.filter((d) => d.ky.id === srcKy.id);
+      const carriedByUnit = new Map<string, PhatSinhInput[]>();
+      let rowCount = 0;
+      let unitCount = 0;
+      for (const src of sourceUnits) {
+        const srcEffectiveSl = resolveEffectiveSlNamTruoc(
+          srcKy.id,
+          src.maDonVi,
+          state.kyBaoCaos,
+          state.donViKys
+        );
+        const carried = carryForwardToNextPeriod(
+          { ...src, slNamTruoc: srcEffectiveSl },
+          targetKy.namHienTai
+        );
+        if (carried.length > 0) {
+          carriedByUnit.set(src.maDonVi, carried);
+          rowCount += carried.length;
+          unitCount += 1;
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === targetKy.id
+            ? { ...d, slNamTruoc: carriedByUnit.get(d.maDonVi) ?? [] }
+            : d
+        ),
+        auditLogs: pushLog(
+          prev,
+          'import',
+          'hssv_sl_nam_truoc',
+          targetKy.maKy,
+          `Tải ${rowCount} dòng SL năm trước (${unitCount} đơn vị) từ ${srcKy.maKy}`
+        ),
+      }));
+
+      return { ok: true, rowCount, unitCount };
+    },
+    [currentUser, activeKy.id, state.kyBaoCaos, state.donViKys]
+  );
+
+  const deletePeriod = useCallback(
+    (kyId: string) => {
+      if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được xóa kỳ báo cáo.' };
+      const targetKy = state.kyBaoCaos.find((k) => k.id === kyId);
+      if (targetKy?.trangThai === 'locked') {
+        return { ok: false, error: 'Kỳ báo cáo đã khóa số liệu. Hãy mở khóa trước khi xóa.' };
+      }
+      if (state.kyBaoCaos.length <= 1) {
+        return { ok: false, error: 'Không thể xóa kỳ báo cáo duy nhất còn lại.' };
+      }
+      const unitsInPeriod = state.donViKys.filter((d) => d.ky.id === kyId);
+      const unitsWithData = unitsInPeriod.filter(
+        (u) =>
+          u.cums.length > 0 ||
+          u.d11Records.length > 0 ||
+          u.c12Imports.length > 0 ||
+          u.csskbdDaChi !== 0 ||
+          u.thuLaoDaChi !== 0 ||
+          u.thuLaoDieuChinh !== 0 ||
+          u.csskbdTreEmNoiTinh !== 0 ||
+          u.csskbdTreEmNgoaiTinh !== 0 ||
+          u.csskbdKhacNoiTinh !== 0 ||
+          u.csskbdKhacNgoaiTinh !== 0 ||
+          Boolean(u.overrideTongDetail) ||
+          u.overrideTongP != null ||
+          u.overrideTongQ != null
+      );
+      if (unitsWithData.length > 0) {
+        return {
+          ok: false,
+          error: `Không thể xóa vì còn ${unitsWithData.length} đơn vị đã nhập số liệu (ví dụ: ${unitsWithData[0]!.maDonVi}). Hãy xóa hết số liệu các đơn vị trước khi xóa kỳ báo cáo.`,
+        };
+      }
+
+      setState((prev) => {
+        const remainingKys = prev.kyBaoCaos.filter((k) => k.id !== kyId);
+        const nextActiveId =
+          prev.activeKyId === kyId ? remainingKys[0]!.id : prev.activeKyId;
+        return {
+          ...prev,
+          kyBaoCaos: remainingKys,
+          activeKyId: nextActiveId,
+          phanCongs: prev.phanCongs.filter((p) => p.kyId !== kyId),
+          donViKys: prev.donViKys.filter((d) => d.ky.id !== kyId),
+          auditLogs: pushLog(prev, 'delete', 'core_ky_bao_cao', kyId, 'Xóa kỳ báo cáo'),
+        };
+      });
+
+      return { ok: true };
+    },
+    [currentUser, state.kyBaoCaos, state.donViKys]
+  );
+
+  const upsertMucDong = useCallback(
+    (params: CreateMucDongParams) => {
+      if (currentUser?.role !== 'admin') return;
+      const computed = computeMucDongUnitPrices(params);
+      setState((prev) => {
+        const exists = prev.mucDongs.some((m) => m.id === computed.id);
+        return {
+          ...prev,
+          mucDongs: exists
+            ? prev.mucDongs.map((m) => (m.id === computed.id ? computed : m))
+            : [...prev.mucDongs, computed],
+          auditLogs: pushLog(prev, exists ? 'update' : 'create', 'core_muc_dong', computed.maMuc),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deleteMucDong = useCallback(
+    (id: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        mucDongs: prev.mucDongs.filter((m) => m.id !== id),
+        auditLogs: pushLog(prev, 'delete', 'core_muc_dong', id),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertThuLaoRule = useCallback(
+    (rule: ThuLaoRuleConfig) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const exists = prev.thuLaoRules.some((r) => r.id === rule.id);
+        return {
+          ...prev,
+          thuLaoRules: exists
+            ? prev.thuLaoRules.map((r) => (r.id === rule.id ? rule : r))
+            : [...prev.thuLaoRules, rule],
+          auditLogs: pushLog(prev, exists ? 'update' : 'create', 'core_cau_hinh_thulao', rule.tenQuyDinh),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deleteThuLaoRule = useCallback(
+    (id: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        thuLaoRules: prev.thuLaoRules.filter((r) => r.id !== id),
+        auditLogs: pushLog(prev, 'delete', 'core_cau_hinh_thulao', id),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertThuLaoGroup = useCallback(
+    (groupId: string, rules: ThuLaoRuleConfig[]) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const others = prev.thuLaoRules.filter(
+          (r) => (r.groupId ?? r.tenQuyDinh) !== groupId
+        );
+        return {
+          ...prev,
+          thuLaoRules: [...others, ...rules],
+          auditLogs: pushLog(
+            prev,
+            'update',
+            'core_cau_hinh_thulao',
+            rules[0]?.tenQuyDinh ?? groupId,
+            `Cập nhật nhóm quy định thù lao (${rules.length} dòng)`
+          ),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deleteThuLaoGroup = useCallback(
+    (groupId: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        thuLaoRules: prev.thuLaoRules.filter((r) => (r.groupId ?? r.tenQuyDinh) !== groupId),
+        auditLogs: pushLog(prev, 'delete', 'core_cau_hinh_thulao', groupId, 'Xóa nhóm quy định thù lao'),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertUncType = useCallback(
+    (item: UncTypeConfig) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const exists = prev.uncTypes.some((t) => t.id === item.id);
+        return {
+          ...prev,
+          uncTypes: exists
+            ? prev.uncTypes.map((t) => (t.id === item.id ? item : t))
+            : [...prev.uncTypes, item],
+          auditLogs: pushLog(prev, exists ? 'update' : 'create', 'hssv_unc_type', item.tenLoai),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deleteUncType = useCallback(
+    (id: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        uncTypes: prev.uncTypes.filter((t) => t.id !== id),
+        auditLogs: pushLog(prev, 'delete', 'hssv_unc_type', id),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertPhatSinhType = useCallback(
+    (item: PhatSinhTypeConfig) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const exists = prev.phatSinhTypes.some((t) => t.id === item.id);
+        return {
+          ...prev,
+          phatSinhTypes: exists
+            ? prev.phatSinhTypes.map((t) => (t.id === item.id ? item : t))
+            : [...prev.phatSinhTypes, item],
+          auditLogs: pushLog(prev, exists ? 'update' : 'create', 'hssv_phat_sinh_type', item.tenLoai),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deletePhatSinhType = useCallback(
+    (id: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        phatSinhTypes: prev.phatSinhTypes.filter((t) => t.id !== id),
+        auditLogs: pushLog(prev, 'delete', 'hssv_phat_sinh_type', id),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertReasonConfig = useCallback(
+    (item: ReasonItemConfig) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const exists = prev.reasonConfigs.some((r) => r.id === item.id);
+        return {
+          ...prev,
+          reasonConfigs: exists
+            ? prev.reasonConfigs.map((r) => (r.id === item.id ? item : r))
+            : [...prev.reasonConfigs, item],
+          auditLogs: pushLog(prev, exists ? 'update' : 'create', 'hssv_reason_config', item.label),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const deleteReasonConfig = useCallback(
+    (id: string) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => ({
+        ...prev,
+        reasonConfigs: prev.reasonConfigs.filter((r) => r.id !== id),
+        auditLogs: pushLog(prev, 'delete', 'hssv_reason_config', id),
+      }));
+    },
+    [currentUser]
+  );
+
+  const upsertDonViAndAssignment = useCallback(
+    (dv: DonVi, chuyenQuanId: string | null, originalMaDonVi?: string) => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Chỉ Admin được thêm/sửa đơn vị.' };
+      }
+      const targetKey = originalMaDonVi ?? dv.maDonVi;
+      if (originalMaDonVi && originalMaDonVi !== dv.maDonVi) {
+        if (state.donVis.some((d) => d.maDonVi === dv.maDonVi)) {
+          return { ok: false, error: `Mã đơn vị cũ "${dv.maDonVi}" đã tồn tại trong danh mục.` };
+        }
+      }
+
+      setState((prev) => {
+        const dvExists = prev.donVis.some((d) => d.maDonVi === targetKey);
+        const donVis = dvExists
+          ? prev.donVis.map((d) => (d.maDonVi === targetKey ? dv : d))
+          : [...prev.donVis, dv];
+
+        const cqProfile = chuyenQuanId
+          ? prev.accounts.find((a) => a.profile.id === chuyenQuanId)?.profile
+          : undefined;
+
+        // Chuyên quản đơn vị áp dụng chung, không phân biệt kỳ báo cáo
+        const phanCongs = prev.phanCongs.filter(
+          (p) => p.maDonVi !== targetKey && p.maDonVi !== dv.maDonVi
+        );
+        if (chuyenQuanId) {
+          for (const ky of prev.kyBaoCaos) {
+            phanCongs.push({
+              id: `pc_${ky.id}_${dv.maDonVi}`,
+              kyId: ky.id,
+              maDonVi: dv.maDonVi,
+              chuyenQuanId,
+            });
+          }
+        }
+
+        const updatedDonViKys = prev.donViKys.map((d) =>
+          d.maDonVi === targetKey
+            ? {
+                ...d,
+                maDonVi: dv.maDonVi,
+                maDonViMoi: dv.maDonViMoi,
+                tenDonVi: dv.tenDonVi,
+                chuyenQuanUsername: cqProfile?.username,
+                d11Records:
+                  targetKey !== dv.maDonVi
+                    ? d.d11Records.map((r) => ({ ...r, maDonVi: dv.maDonVi }))
+                    : d.d11Records,
+              }
+            : d
+        );
+
+        const dvkExists = updatedDonViKys.some(
+          (d) => d.ky.id === activeKy.id && d.maDonVi === dv.maDonVi
+        );
+        const donViKys = dvkExists
+          ? updatedDonViKys
+          : [
+              ...updatedDonViKys,
+              {
+                ky: activeKy,
+                maDonVi: dv.maDonVi,
+                maDonViMoi: dv.maDonViMoi,
+                tenDonVi: dv.tenDonVi,
+                chuyenQuanUsername: cqProfile?.username,
+                csskbdThang: Array<boolean>(12).fill(false),
+                tyLeCsskbd: 0.05,
+                csskbdTreEmNoiTinh: 0,
+                csskbdTreEmNgoaiTinh: 0,
+                csskbdKhacNoiTinh: 0,
+                csskbdKhacNgoaiTinh: 0,
+                csskbdDaChi: 0,
+                thuLaoDaChi: 0,
+                thuLaoDieuChinh: 0,
+                trangThai: 'draft' as WorkflowStatus,
+                cums: [],
+                slNamTruoc: [],
+                d11Records: [],
+                c12Imports: [],
+              },
+            ];
+
+        return {
+          ...prev,
+          donVis,
+          phanCongs,
+          donViKys,
+          auditLogs: pushLog(prev, dvExists ? 'update' : 'create', 'core_don_vi', dv.maDonVi),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser, activeKy, state.donVis]
+  );
+
+  const mutateActiveUnit = useCallback(
+    (
+      maDonVi: string,
+      updater: (u: DonViKyInput) => DonViKyInput,
+      action: PersistedAppState['auditLogs'][number]['action'] = 'update',
+      reason?: string
+    ) => {
+      if (!canEditUnit(maDonVi)) return;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi ? updater(d) : d
+        ),
+        auditLogs: pushLog(prev, action, 'hssv_don_vi_ky', maDonVi, reason),
+      }));
+    },
+    [canEditUnit, activeKy.id]
+  );
+
+  const upsertCum = useCallback(
+    (maDonVi: string, cum: CumDoiChieuInput) => {
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const exists = u.cums.some((c) => c.id === cum.id);
+          return {
+            ...u,
+            cums: exists
+              ? u.cums.map((c) => (c.id === cum.id ? cum : c))
+              : [...u.cums, cum],
+          };
+        },
+        cum.isOverride ? 'override' : 'update',
+        cum.isOverride ? cum.overrideReason : `Cập nhật cụm #${cum.stt}`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const deleteCum = useCallback(
+    (maDonVi: string, cumId: string) => {
+      mutateActiveUnit(
+        maDonVi,
+        (u) => ({
+          ...u,
+          cums: u.cums
+            .filter((c) => c.id !== cumId)
+            .map((c, idx) => ({ ...c, stt: idx + 1 })),
+        }),
+        'delete',
+        `Xóa cụm ${cumId}`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const moveCum = useCallback(
+    (maDonVi: string, cumId: string, direction: 'up' | 'down') => {
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const idx = u.cums.findIndex((c) => c.id === cumId);
+          if (idx === -1) return u;
+          const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+          if (targetIdx < 0 || targetIdx >= u.cums.length) return u;
+          const next = [...u.cums];
+          const cur = next[idx];
+          const tgt = next[targetIdx];
+          if (!cur || !tgt) return u;
+          next[idx] = tgt;
+          next[targetIdx] = cur;
+          return {
+            ...u,
+            cums: next.map((c, i) => ({ ...c, stt: i + 1 })),
+          };
+        },
+        'update',
+        `Sắp xếp vị trí đợt (${direction === 'up' ? 'lên' : 'xuống'})`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const moveUncToCum = useCallback(
+    (maDonVi: string, fromCumId: string, uncId: string, toCumId: string) => {
+      if (fromCumId === toCumId) return;
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const fromCum = u.cums.find((c) => c.id === fromCumId);
+          const toCum = u.cums.find((c) => c.id === toCumId);
+          if (!fromCum || !toCum) return u;
+          const unc = fromCum.uncs.find((x) => x.id === uncId);
+          if (!unc) return u;
+          return {
+            ...u,
+            cums: u.cums.map((c) =>
+              c.id === fromCumId
+                ? { ...c, uncs: c.uncs.filter((x) => x.id !== uncId) }
+                : c.id === toCumId
+                  ? { ...c, uncs: [...c.uncs, unc] }
+                  : c
+            ),
+          };
+        },
+        'update',
+        'Chuyển chứng từ UNC giữa các đợt'
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const movePhatSinhToCum = useCallback(
+    (maDonVi: string, fromCumId: string, psId: string, toCumId: string) => {
+      if (fromCumId === toCumId) return;
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const fromCum = u.cums.find((c) => c.id === fromCumId);
+          const toCum = u.cums.find((c) => c.id === toCumId);
+          if (!fromCum || !toCum) return u;
+          const ps = fromCum.phatSinhs.find((x) => x.id === psId);
+          if (!ps) return u;
+          return {
+            ...u,
+            cums: u.cums.map((c) =>
+              c.id === fromCumId
+                ? { ...c, phatSinhs: c.phatSinhs.filter((x) => x.id !== psId) }
+                : c.id === toCumId
+                  ? { ...c, phatSinhs: [...c.phatSinhs, { ...ps, cumId: toCumId }] }
+                  : c
+            ),
+          };
+        },
+        'update',
+        'Chuyển dòng phát sinh giữa các đợt'
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const appendImportedUncs = useCallback(
+    (maDonVi: string, uncs: Array<Omit<UncInput, 'id'>>) => {
+      if (uncs.length === 0) return 0;
+      const batchStamp = Date.now().toString(36);
+      const createdUncs: UncInput[] = uncs.map((u, idx) => ({
+        ...u,
+        id: `unc_imp_${batchStamp}_${idx}`,
+      }));
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const specialIdx = u.cums.findIndex(
+            (c) => (c.tenCum ?? '').trim().toLowerCase() === 'unc chưa gắn phát sinh'
+          );
+          if (specialIdx !== -1) {
+            return {
+              ...u,
+              cums: u.cums.map((c, idx) =>
+                idx === specialIdx ? { ...c, uncs: [...c.uncs, ...createdUncs] } : c
+              ),
+            };
+          }
+          const newCum: CumDoiChieuInput = {
+            id: `cum_unc_${batchStamp}`,
+            stt: u.cums.length + 1,
+            tenCum: 'UNC chưa gắn phát sinh',
+            uncs: createdUncs,
+            phatSinhs: [],
+          };
+          return {
+            ...u,
+            cums: [...u.cums, newCum],
+          };
+        },
+        'import',
+        `Import ${uncs.length} chứng từ UNC vào đợt "UNC chưa gắn phát sinh"`
+      );
+      return createdUncs.length;
+    },
+    [mutateActiveUnit]
+  );
+
+  const appendImportedPhatSinhRows = useCallback(
+    (
+      maDonVi: string,
+      rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>
+    ) => {
+      if (rows.length === 0) return 0;
+      const batchStamp = Date.now().toString(36);
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const nextCums: CumDoiChieuInput[] = u.cums.map((c) => ({
+            ...c,
+            phatSinhs: [...c.phatSinhs],
+          }));
+
+          rows.forEach((item, idx) => {
+            // Quy tắc: cùng MA_QT và cùng loại PS thì chung 1 đợt; khác loại PS thì tách 2 đợt riêng
+            let targetCum = nextCums.find((c) =>
+              c.phatSinhs.some(
+                (p) =>
+                  p.namPs === item.namPs &&
+                  p.thangPs === item.thangPs &&
+                  p.dotPs === item.dotPs &&
+                  p.loaiPs === item.loaiPs
+              )
+            );
+            if (!targetCum) {
+              targetCum = {
+                id: `cum_d03_${batchStamp}_${idx}`,
+                stt: nextCums.length + 1,
+                tenCum: `Đợt ${item.namPs}.${String(item.thangPs).padStart(2, '0')}.${item.dotPs} (${item.loaiPs})`,
+                uncs: [],
+                phatSinhs: [],
+              };
+              nextCums.push(targetCum);
+            }
+            targetCum.phatSinhs.push({
+              ...item,
+              id: `ps_d03_${batchStamp}_${idx}`,
+              cumId: targetCum.id,
+              nguon: 'NAM_NAY',
+            });
+          });
+
+          return {
+            ...u,
+            cums: nextCums.map((c, i) => ({ ...c, stt: i + 1 })),
+          };
+        },
+        'import',
+        `Import ${rows.length} dòng phát sinh D03a-TS`
+      );
+      return rows.length;
+    },
+    [mutateActiveUnit]
+  );
+
+  const updateCsskbdMonths = useCallback(
+    (maDonVi: string, months: boolean[]) => {
+      mutateActiveUnit(maDonVi, (u) => ({ ...u, csskbdThang: months }), 'update', 'Cập nhật tháng đủ ĐK CSSKBĐ');
+    },
+    [mutateActiveUnit]
+  );
+
+  const updateUnitManualFields = useCallback(
+    (maDonVi: string, patch: Partial<DonViKyInput>) => {
+      const isOverride =
+        patch.overrideTongP !== undefined ||
+        patch.overrideTongQ !== undefined ||
+        patch.overrideTongDetail !== undefined;
+      mutateActiveUnit(
+        maDonVi,
+        (u) => ({ ...u, ...patch }),
+        isOverride ? 'override' : 'update',
+        patch.overrideTongDetail?.reasonLabel ?? patch.overrideTongReason ?? 'Cập nhật thông số đơn vị'
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const updateD11Annotation = useCallback(
+    (
+      maDonVi: string,
+      namPs: number,
+      thangPs: number,
+      dotPs: number,
+      kind: 'only_d11' | 'ps_side',
+      nguyenNhan: string,
+      thuyetMinh?: string
+    ) => {
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          if (kind === 'only_d11') {
+            return {
+              ...u,
+              d11Records: u.d11Records.map((r) =>
+                r.namPs === namPs && r.thangPs === thangPs && r.dotPs === dotPs
+                  ? {
+                      ...r,
+                      nguyenNhanOnlyD11: nguyenNhan as NguyenNhanOnlyD11,
+                      thuyetMinh,
+                    }
+                  : r
+              ),
+            };
+          }
+          const existing = u.d11GiaiTrinhPs ?? [];
+          const matchIdx = existing.findIndex(
+            (g) => g.namPs === namPs && g.thangPs === thangPs && g.dotPs === dotPs
+          );
+          const nextItem: D11GiaiTrinhPsInput = {
+            namPs,
+            thangPs,
+            dotPs,
+            nguyenNhan,
+            thuyetMinh,
+          };
+          const nextList =
+            matchIdx >= 0
+              ? existing.map((g, i) => (i === matchIdx ? nextItem : g))
+              : [...existing, nextItem];
+          return { ...u, d11GiaiTrinhPs: nextList };
+        },
+        'update',
+        `Giải trình D11 đợt ${namPs}.${thangPs}.${dotPs}`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const toggleD11ChiTheoD11 = useCallback(
+    (maDonVi: string, dotKey: string, useD11: boolean) => {
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const cur = new Set(u.d11ChiTheoD11Keys ?? []);
+          if (useD11) {
+            cur.add(dotKey);
+          } else {
+            cur.delete(dotKey);
+          }
+          return { ...u, d11ChiTheoD11Keys: Array.from(cur) };
+        },
+        'update',
+        `Chọn nguồn chi thù lao D11 đợt ${dotKey}: ${useD11 ? 'Theo D11a-TS' : 'Theo phát sinh'}`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
+  const transitionUnitStatus = useCallback(
+    (maDonVi: string, nextStatus: WorkflowStatus, reason?: string) => {
+      if (!currentUser) return;
+      if (activeKy.trangThai === 'locked') return;
+      if (currentUser.role === 'leader') return;
+      if (currentUser.role === 'specialist') {
+        if (nextStatus !== 'submitted' || !canEditUnit(maDonVi)) return;
+      }
+
+      const action =
+        nextStatus === 'submitted'
+          ? 'submit'
+          : nextStatus === 'locked'
+            ? 'lock'
+            : 'unlock';
+
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi
+            ? { ...d, trangThai: nextStatus }
+            : d
+        ),
+        auditLogs: pushLog(prev, action, 'hssv_don_vi_ky', maDonVi, reason),
+      }));
+    },
+    [currentUser, canEditUnit, activeKy.id, activeKy.trangThai]
+  );
+
+  const applyLegacyImport = useCallback(
+    (res: LegacyImportResult) => {
+      if (currentUser?.role !== 'admin') return;
+      setState((prev) => {
+        const existingAccMap = new Map<string, LocalAccountRecord>();
+        for (const a of prev.accounts) {
+          existingAccMap.set(a.profile.username.toLowerCase(), a);
+        }
+        for (const p of res.profiles) {
+          if (!existingAccMap.has(p.username.toLowerCase())) {
+            existingAccMap.set(p.username.toLowerCase(), {
+              profile: p,
+              password: '123456',
+            });
+          }
+        }
+
+        const otherKys = prev.kyBaoCaos.filter((k) => k.id !== res.ky.id);
+        const otherMucDongs = prev.mucDongs.filter((m) => m.kyId !== res.ky.id);
+        const otherPhanCongs = prev.phanCongs.filter((p) => p.kyId !== res.ky.id);
+        const otherDonViKys = prev.donViKys.filter((d) => d.ky.id !== res.ky.id);
+
+        const donViMap = new Map<string, DonVi>();
+        for (const d of prev.donVis) donViMap.set(d.maDonVi, d);
+        for (const d of res.donVis) donViMap.set(d.maDonVi, d);
+
+        return {
+          ...prev,
+          accounts: Array.from(existingAccMap.values()),
+          kyBaoCaos: [...otherKys, res.ky],
+          activeKyId: res.ky.id,
+          donVis: Array.from(donViMap.values()),
+          mucDongs: [...otherMucDongs, ...res.mucDongs],
+          phanCongs: [...otherPhanCongs, ...res.phanCongs],
+          donViKys: [...otherDonViKys, ...res.donViKys],
+          auditLogs: pushLog(
+            prev,
+            'import',
+            'hssv_legacy_workbook',
+            res.ky.maKy,
+            `Import file mẫu cũ: ${res.stats.unitCount} đơn vị, ${res.stats.psCount} dòng PS, ${res.stats.d11Count} D11`
+          ),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const applyStandardSlNamTruoc = useCallback(
+    (byUnit: Map<string, PhatSinhInput[]>, targetKyId?: string) => {
+      if (currentUser?.role !== 'admin') return 0;
+      const kyTarget = targetKyId ?? activeKy.id;
+      const targetKy = state.kyBaoCaos.find((k) => k.id === kyTarget);
+      if (targetKy?.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== kyTarget) return d;
+          const rows = byUnit.get(d.maDonVi);
+          if (!rows) return d;
+          count += rows.length;
+          return { ...d, slNamTruoc: rows };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_sl_nam_truoc', kyTarget, 'Import SL_NAMTRUOC chuẩn'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, state.kyBaoCaos]
+  );
+
+  const applyStandardD11 = useCallback(
+    (byUnit: Map<string, D11RecordInput[]>) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          const rows = byUnit.get(d.maDonVi);
+          if (!rows) return d;
+          count += rows.length;
+          return { ...d, d11Records: rows };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_d11', activeKy.maKy, 'Import D11a-TS'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const applyStandardC12 = useCallback(
+    (byUnit: Map<string, C12ImportInput[]>) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          const rows = byUnit.get(d.maDonVi);
+          if (!rows) return d;
+          count += rows.length;
+          const merged = new Map<number, C12ImportInput>();
+          for (const old of d.c12Imports) merged.set(old.thangKt, old);
+          for (const nw of rows) merged.set(nw.thangKt, nw);
+          return {
+            ...d,
+            c12Imports: Array.from(merged.values()),
+          };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_c12_import', activeKy.maKy, 'Import số dư C12-TS'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const applyStandardDaChi = useCallback(
+    (byUnit: Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          const item = byUnit.get(d.maDonVi);
+          if (!item) return d;
+          count++;
+          return { ...d, csskbdDaChi: item.csskbdDaChi, thuLaoDaChi: item.thuLaoDaChi };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_don_vi_ky', activeKy.maKy, 'Import Đã chi CSSKBĐ & Thù lao'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const applyStandardDaTrichCsskbd = useCallback(
+    (byUnit: Map<string, number>) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          const val = byUnit.get(d.maDonVi);
+          if (val === undefined) return d;
+          count++;
+          return { ...d, csskbdDaChi: val };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_don_vi_ky', activeKy.maKy, 'Import CSSKBĐ đã trích'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const applyStandardDaChiThuLao = useCallback(
+    (byUnit: Map<string, number>) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
+      let count = 0;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          const val = byUnit.get(d.maDonVi);
+          if (val === undefined) return d;
+          count++;
+          return { ...d, thuLaoDaChi: val };
+        }),
+        auditLogs: pushLog(prev, 'import', 'hssv_don_vi_ky', activeKy.maKy, 'Import Thù lao đã chi'),
+      }));
+      return count;
+    },
+    [currentUser, activeKy.id, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const updateUnitSlNamTruoc = useCallback(
+    (maDonVi: string, rows: PhatSinhInput[]) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi ? { ...d, slNamTruoc: rows } : d
+        ),
+        auditLogs: pushLog(prev, 'update', 'hssv_sl_nam_truoc', maDonVi, 'Cập nhật thủ công SL năm trước'),
+      }));
+    },
+    [currentUser, activeKy.id, activeKy.trangThai]
+  );
+
+  const updateUnitD11Records = useCallback(
+    (maDonVi: string, rows: D11RecordInput[]) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi ? { ...d, d11Records: rows } : d
+        ),
+        auditLogs: pushLog(prev, 'update', 'hssv_d11', maDonVi, 'Cập nhật thủ công D11a-TS'),
+      }));
+    },
+    [currentUser, activeKy.id, activeKy.trangThai]
+  );
+
+  const updateUnitC12Imports = useCallback(
+    (maDonVi: string, rows: C12ImportInput[]) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi ? { ...d, c12Imports: rows } : d
+        ),
+        auditLogs: pushLog(prev, 'update', 'hssv_c12_import', maDonVi, 'Cập nhật thủ công số dư C12-TS'),
+      }));
+    },
+    [currentUser, activeKy.id, activeKy.trangThai]
+  );
+
+  const clearImportTabData = useCallback(
+    (
+      tab: 'sl_nam_truoc' | 'd11' | 'c12' | 'da_trich_csskbd' | 'da_chi_thu_lao',
+      options?: { thangKt?: number }
+    ) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
+      const reasonMap: Record<typeof tab, string> = {
+        sl_nam_truoc: `Xóa toàn bộ SL năm trước kỳ báo cáo năm ${activeKy.namHienTai}`,
+        d11: `Xóa toàn bộ dữ liệu D11a-TS kỳ báo cáo năm ${activeKy.namHienTai}`,
+        c12: options?.thangKt
+          ? `Xóa toàn bộ số dư C12-TS Tháng ${options.thangKt}/${activeKy.namHienTai}`
+          : `Xóa toàn bộ số dư C12-TS kỳ báo cáo năm ${activeKy.namHienTai}`,
+        da_trich_csskbd: `Xóa toàn bộ số liệu CSSKBĐ đã trích kỳ báo cáo năm ${activeKy.namHienTai}`,
+        da_chi_thu_lao: `Xóa toàn bộ số liệu Thù lao đã chi kỳ báo cáo năm ${activeKy.namHienTai}`,
+      };
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) => {
+          if (d.ky.id !== activeKy.id) return d;
+          if (tab === 'sl_nam_truoc') return { ...d, slNamTruoc: [] };
+          if (tab === 'd11') return { ...d, d11Records: [] };
+          if (tab === 'c12') {
+            return {
+              ...d,
+              c12Imports: options?.thangKt
+                ? d.c12Imports.filter((c) => c.thangKt !== options.thangKt)
+                : [],
+            };
+          }
+          if (tab === 'da_trich_csskbd') return { ...d, csskbdDaChi: 0 };
+          return { ...d, thuLaoDaChi: 0 };
+        }),
+        auditLogs: pushLog(prev, 'delete', `hssv_clear_${tab}`, activeKy.maKy, reasonMap[tab]),
+      }));
+    },
+    [currentUser, activeKy.id, activeKy.namHienTai, activeKy.maKy, activeKy.trangThai]
+  );
+
+  const applyStandardUnits = useCallback(
+    (
+      rows: Array<{
+        maDonVi: string;
+        maDonViMoi?: string;
+        tenDonVi: string;
+        chuyenQuanUsername: string;
+        trangThai: 'active' | 'merged' | 'dissolved';
+        ghiChu?: string;
+      }>
+    ) => {
+      if (currentUser?.role !== 'admin') return 0;
+      setState((prev) => {
+        const accounts = [...prev.accounts];
+        const findOrCreateUser = (uname: string): string | null => {
+          const clean = uname.trim();
+          if (!clean) return null;
+          const found = accounts.find(
+            (a) => a.profile.username.toLowerCase() === clean.toLowerCase()
+          );
+          if (found) return found.profile.id;
+          const id = `usr_${clean.toLowerCase()}`;
+          accounts.push({
+            profile: {
+              id,
+              username: clean,
+              fullName: clean,
+              role: 'specialist',
+              mustChangePassword: true,
+              isActive: true,
+            },
+            password: '123456',
+          });
+          return id;
+        };
+
+        const dvMap = new Map<string, DonVi>();
+        for (const d of prev.donVis) dvMap.set(d.maDonVi, d);
+
+        const pcMap = new Map<string, string>();
+        for (const p of prev.phanCongs) {
+          if (p.kyId === activeKy.id) pcMap.set(p.maDonVi, p.chuyenQuanId);
+        }
+
+        const dvkMap = new Map<string, DonViKyInput>();
+        for (const d of prev.donViKys) {
+          if (d.ky.id === activeKy.id) dvkMap.set(d.maDonVi, d);
+        }
+
+        for (const r of rows) {
+          dvMap.set(r.maDonVi, {
+            maDonVi: r.maDonVi,
+            maDonViMoi: r.maDonViMoi,
+            tenDonVi: r.tenDonVi,
+            trangThai: r.trangThai,
+            ghiChu: r.ghiChu,
+          });
+          const cqId = findOrCreateUser(r.chuyenQuanUsername);
+          if (cqId) pcMap.set(r.maDonVi, cqId);
+
+          const existingDvk = dvkMap.get(r.maDonVi);
+          if (existingDvk) {
+            dvkMap.set(r.maDonVi, {
+              ...existingDvk,
+              maDonViMoi: r.maDonViMoi,
+              tenDonVi: r.tenDonVi,
+              chuyenQuanUsername: r.chuyenQuanUsername || existingDvk.chuyenQuanUsername,
+            });
+          } else {
+            dvkMap.set(r.maDonVi, {
+              ky: activeKy,
+              maDonVi: r.maDonVi,
+              maDonViMoi: r.maDonViMoi,
+              tenDonVi: r.tenDonVi,
+              chuyenQuanUsername: r.chuyenQuanUsername || undefined,
+              csskbdThang: Array<boolean>(12).fill(false),
+              tyLeCsskbd: 0.05,
+              csskbdTreEmNoiTinh: 0,
+              csskbdTreEmNgoaiTinh: 0,
+              csskbdKhacNoiTinh: 0,
+              csskbdKhacNgoaiTinh: 0,
+              csskbdDaChi: 0,
+              thuLaoDaChi: 0,
+              thuLaoDieuChinh: 0,
+              trangThai: 'draft',
+              cums: [],
+              slNamTruoc: [],
+              d11Records: [],
+              c12Imports: [],
+            });
+          }
+        }
+
+        const nextPhanCongs = prev.phanCongs.filter(
+          (p) => !rows.some((r) => r.maDonVi === p.maDonVi)
+        );
+        for (const [maDonVi, chuyenQuanId] of pcMap.entries()) {
+          for (const ky of prev.kyBaoCaos) {
+            nextPhanCongs.push({
+              id: `pc_${ky.id}_${maDonVi}`,
+              kyId: ky.id,
+              maDonVi,
+              chuyenQuanId,
+            });
+          }
+        }
+
+        const rowMap = new Map(rows.map((r) => [r.maDonVi, r]));
+        const nextDvks = [
+          ...prev.donViKys
+            .filter((d) => d.ky.id !== activeKy.id)
+            .map((d) => {
+              const r = rowMap.get(d.maDonVi);
+              return r
+                ? {
+                    ...d,
+                    maDonViMoi: r.maDonViMoi,
+                    tenDonVi: r.tenDonVi,
+                    chuyenQuanUsername: r.chuyenQuanUsername || d.chuyenQuanUsername,
+                  }
+                : d;
+            }),
+          ...Array.from(dvkMap.values()),
+        ];
+
+        return {
+          ...prev,
+          accounts,
+          donVis: Array.from(dvMap.values()),
+          phanCongs: nextPhanCongs,
+          donViKys: nextDvks,
+          auditLogs: pushLog(prev, 'import', 'core_don_vi', activeKy.maKy, `Import ${rows.length} đơn vị`),
+        };
+      });
+      return rows.length;
+    },
+    [currentUser, activeKy]
+  );
+
+  const restoreFullBackup = useCallback(
+    (jsonText: string) => {
+      if (currentUser?.role !== 'admin') return { ok: false, error: 'Chỉ Admin được khôi phục sao lưu.' };
+      try {
+        const parsed = JSON.parse(jsonText) as PersistedAppState;
+        if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.kyBaoCaos)) {
+          return { ok: false, error: 'File sao lưu JSON không đúng định dạng.' };
+        }
+        setState(parsed);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    },
+    [currentUser]
+  );
+
+  const resetDemoData = useCallback(() => {
+    if (currentUser?.role !== 'admin') return;
+    const fresh = createInitialSeedState();
+    setState(fresh);
+  }, [currentUser]);
+
+  const value: AppStoreContextValue = {
+    ready,
+    cloudStatus,
+    cloudError,
+    syncFromCloud,
+    state,
+    currentUser,
+    activeKy,
+    activeMucDongs,
+    activeDonViKys,
+    unitSummaries,
+    summaryMap,
+    engineContext,
+    login,
+    logout,
+    changePassword,
+    switchTestUser,
+    canEditUnit,
+    updateSettings,
+    createAccount,
+    toggleAccountActive,
+    resetAccountPassword,
+    deleteAccount,
+    updateAccountRole,
+    setActiveKyId,
+    createNextPeriod,
+    updatePeriod,
+    togglePeriodLock,
+    deletePeriod,
+    upsertMucDong,
+    deleteMucDong,
+    upsertThuLaoRule,
+    deleteThuLaoRule,
+    upsertThuLaoGroup,
+    deleteThuLaoGroup,
+    upsertUncType,
+    deleteUncType,
+    upsertPhatSinhType,
+    deletePhatSinhType,
+    upsertReasonConfig,
+    deleteReasonConfig,
+    upsertDonViAndAssignment,
+    upsertCum,
+    deleteCum,
+    moveCum,
+    moveUncToCum,
+    movePhatSinhToCum,
+    appendImportedUncs,
+    appendImportedPhatSinhRows,
+    updateCsskbdMonths,
+    updateUnitManualFields,
+    updateD11Annotation,
+    toggleD11ChiTheoD11,
+    transitionUnitStatus,
+    applyLegacyImport,
+    applyStandardSlNamTruoc,
+    syncSlNamTruocFromSourceKy,
+    applyStandardD11,
+    applyStandardC12,
+    applyStandardDaChi,
+    applyStandardDaTrichCsskbd,
+    applyStandardDaChiThuLao,
+    updateUnitSlNamTruoc,
+    updateUnitD11Records,
+    updateUnitC12Imports,
+    clearImportTabData,
+    applyStandardUnits,
+    restoreFullBackup,
+    resetDemoData,
+  };
+
+  return React.createElement(AppStoreContext.Provider, { value }, children);
+}
+
+export function useAppStore(): AppStoreContextValue {
+  const ctx = useContext(AppStoreContext);
+  if (!ctx) {
+    throw new Error('useAppStore phải được sử dụng bên trong AppStoreProvider.');
+  }
+  return ctx;
+}

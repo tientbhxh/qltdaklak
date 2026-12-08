@@ -1,0 +1,1280 @@
+import ExcelJS from 'exceljs';
+import {
+  Decimal,
+  parseSmartNumber,
+  roundHalfAwayFromZero,
+} from '@core/math/decimal';
+import {
+  fromMonthIndex,
+  intervalLength,
+  toMonthIndex,
+} from '@core/math/month-index';
+import type { MucDongConfig } from '@core/types';
+import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
+import type { DonViKyInput, LoaiUnc, PhatSinhInput, UncInput } from '../types';
+import { normalizeLoaiUnc, parseSmartDate } from './smart-paste';
+import { downloadWorkbookBuffer } from './standard-importers';
+import type {
+  CachedD03aRow,
+  CachedDstgRow,
+  CachedPsTangGiamRow,
+} from './unit-import-storage';
+
+export interface TargetUnitCodes {
+  maDonVi: string;
+  maDonViMoi?: string;
+}
+
+function readCell(cell: ExcelJS.Cell): unknown {
+  const v = cell.value;
+  if (v && typeof v === 'object' && 'result' in v) return (v as { result?: unknown }).result;
+  if (v && typeof v === 'object' && 'richText' in v) {
+    return (v as { richText: Array<{ text: string }> }).richText.map((r) => r.text).join('');
+  }
+  return v;
+}
+
+function toStr(v: unknown): string {
+  return v === null || v === undefined ? '' : String(v).trim();
+}
+
+function stripVietnamese(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+function normalizeHeaderKey(raw: string): string {
+  return stripVietnamese(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function buildHeaderColMap(ws: ExcelJS.Worksheet): Map<string, number> {
+  const map = new Map<string, number>();
+  const row = ws.getRow(1);
+  row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    const key = normalizeHeaderKey(toStr(readCell(cell)));
+    if (key && !map.has(key)) {
+      map.set(key, colNumber);
+    }
+  });
+  return map;
+}
+
+function findCol(colMap: Map<string, number>, ...aliases: string[]): number | undefined {
+  for (const a of aliases) {
+    const idx = colMap.get(normalizeHeaderKey(a));
+    if (idx !== undefined) return idx;
+  }
+  return undefined;
+}
+
+function parseExcelNumber(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const s = toStr(v);
+  if (!s) return null;
+  const parsed = parseSmartNumber(s);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseExcelDate(v: unknown): string | null {
+  if (v instanceof Date && !Number.isNaN(v.getTime())) {
+    const y = v.getUTCFullYear();
+    const m = String(v.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(v.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 20000 && v <= 90000) {
+    return parseSmartDate(String(Math.trunc(v)));
+  }
+  return parseSmartDate(toStr(v));
+}
+
+export function parseYearMonthFlexible(v: unknown): { year: number; month: number } | null {
+  if (v instanceof Date && !Number.isNaN(v.getTime())) {
+    return { year: v.getUTCFullYear(), month: v.getUTCMonth() + 1 };
+  }
+  const s = toStr(v);
+  if (!s) return null;
+
+  const ym6 = /^(\d{4})(\d{2})$/.exec(s);
+  if (ym6) {
+    const year = Number(ym6[1]);
+    const month = Number(ym6[2]);
+    if (month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
+      return { year, month };
+    }
+  }
+
+  const mmyyyy = /^(\d{1,2})[/\-.](\d{4})$/.exec(s);
+  if (mmyyyy) {
+    const month = Number(mmyyyy[1]);
+    const year = Number(mmyyyy[2]);
+    if (month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
+      return { year, month };
+    }
+  }
+
+  const yyyymm = /^(\d{4})[/\-.](\d{1,2})$/.exec(s);
+  if (yyyymm) {
+    const year = Number(yyyymm[1]);
+    const month = Number(yyyymm[2]);
+    if (month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
+      return { year, month };
+    }
+  }
+
+  return null;
+}
+
+export function normalizeMaQt(raw: unknown): {
+  maQt: string;
+  namPs: number;
+  thangPs: number;
+  dotPs: number;
+} | null {
+  const s = toStr(raw);
+  if (!s) return null;
+  if (s.includes('.')) {
+    try {
+      const p = normalizeDotPhatSinh(s);
+      return {
+        maQt: `${p.namPs}${String(p.thangPs).padStart(2, '0')}${String(p.dotPs).padStart(6, '0')}`,
+        namPs: p.namPs,
+        thangPs: p.thangPs,
+        dotPs: p.dotPs,
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (!/^\d{7,}$/.test(s)) return null;
+  const namPs = Number(s.slice(0, 4));
+  const thangPs = Number(s.slice(4, 6));
+  const dotPs = Number(s.slice(6));
+  if (
+    !Number.isInteger(namPs) ||
+    namPs < 2000 ||
+    namPs > 2100 ||
+    !Number.isInteger(thangPs) ||
+    thangPs < 1 ||
+    thangPs > 12 ||
+    !Number.isInteger(dotPs) ||
+    dotPs < 1
+  ) {
+    return null;
+  }
+  return {
+    maQt: `${namPs}${String(thangPs).padStart(2, '0')}${String(dotPs).padStart(6, '0')}`,
+    namPs,
+    thangPs,
+    dotPs,
+  };
+}
+
+function matchesTargetUnit(rawCode: string, target: TargetUnitCodes): boolean {
+  const c = rawCode.trim().toUpperCase();
+  if (!c) return false;
+  if (c === target.maDonVi.trim().toUpperCase()) return true;
+  const moi = (target.maDonViMoi ?? '').trim().toUpperCase();
+  return Boolean(moi && c === moi);
+}
+
+function unitDisplayLabel(target: TargetUnitCodes): string {
+  return target.maDonViMoi ? `${target.maDonViMoi} / ${target.maDonVi}` : target.maDonVi;
+}
+
+export function formatYmCode(year: number, month: number): string {
+  return `${year}${String(month).padStart(2, '0')}`;
+}
+
+export function formatYmDisplay(year: number, month: number): string {
+  return `${String(month).padStart(2, '0')}/${year}`;
+}
+
+// =====================================================================
+// 1. CHỨNG TỪ UNC (7. UNC.xlsx)
+// =====================================================================
+
+export interface ReconciledUncRow {
+  rowNum: number;
+  soUnc: string;
+  ngayUnc: string; // YYYY-MM-DD (or raw on error)
+  maDonViFile: string;
+  soTienUnc: number;
+  loaiUnc: LoaiUnc;
+  status: 'new' | 'duplicate' | 'error';
+  messages: string[];
+}
+
+export interface UnitUncImportResult {
+  fileError?: string;
+  rows: ReconciledUncRow[];
+  stats: {
+    total: number;
+    newCount: number;
+    duplicateCount: number;
+    errorCount: number;
+  };
+}
+
+const ALLOWED_UNC_TYPES = new Set<LoaiUnc>(['Thu', 'Thoái thu', 'Trả thừa']);
+
+function makeUncSignature(u: {
+  soUnc?: string;
+  ngayUnc: string;
+  soTienUnc: number;
+  loaiUnc: string;
+}): string {
+  const normType = normalizeLoaiUnc(u.loaiUnc) ?? u.loaiUnc.trim();
+  return `${(u.soUnc ?? '').trim()}__${u.ngayUnc.trim()}__${Math.round(u.soTienUnc)}__${normType}`;
+}
+
+export async function parseAndReconcileUnitUncFile(
+  buffer: ArrayBuffer,
+  targetUnit: TargetUnitCodes,
+  existingUncs: ReadonlyArray<UncInput>
+): Promise<UnitUncImportResult> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  if (!ws || ws.rowCount < 1) {
+    return {
+      fileError: 'File Excel trống hoặc không tìm thấy trang tính dữ liệu.',
+      rows: [],
+      stats: { total: 0, newCount: 0, duplicateCount: 0, errorCount: 0 },
+    };
+  }
+
+  const colMap = buildHeaderColMap(ws);
+  const colSoUnc = findCol(colMap, 'Số UNC', 'so_unc');
+  const colNgayUnc = findCol(colMap, 'Ngày UNC', 'ngay_unc');
+  const colMaDv = findCol(colMap, 'Mã đơn vị mới', 'Mã đơn vị', 'ma_don_vi');
+  const colSoTien = findCol(colMap, 'Số tiền', 'Số tiền UNC', 'so_tien');
+  const colLoaiUnc = findCol(colMap, 'Loại UNC', 'loai_unc');
+
+  if (!colSoUnc || !colNgayUnc || !colMaDv || !colSoTien || !colLoaiUnc) {
+    return {
+      fileError:
+        'Cấu trúc cột dòng 1 không khớp mẫu "7. UNC.xlsx" (5 cột: Số UNC | Ngày UNC | Mã đơn vị mới | Số tiền | Loại UNC).',
+      rows: [],
+      stats: { total: 0, newCount: 0, duplicateCount: 0, errorCount: 0 },
+    };
+  }
+
+  const existingSigs = new Set(existingUncs.map(makeUncSignature));
+  const seenFileSigs = new Map<string, number>();
+  const rows: ReconciledUncRow[] = [];
+
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const soUncCell = ws.getCell(r, colSoUnc);
+    const soUnc = (soUncCell.text ? soUncCell.text : toStr(readCell(soUncCell))).trim();
+    const rawNgay = readCell(ws.getCell(r, colNgayUnc));
+    const maDonViFile = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+    const rawTien = readCell(ws.getCell(r, colSoTien));
+    const rawLoai = toStr(readCell(ws.getCell(r, colLoaiUnc)));
+
+    if (!soUnc && !maDonViFile && toStr(rawNgay) === '' && toStr(rawTien) === '' && !rawLoai) {
+      continue;
+    }
+
+    const errors: string[] = [];
+
+    if (!soUnc) errors.push('Thiếu Số UNC');
+
+    const ngayUnc = parseExcelDate(rawNgay);
+    if (!ngayUnc) errors.push(`Ngày UNC không đúng định dạng dd/mm/yyyy ("${toStr(rawNgay) || 'trống'}")`);
+
+    if (!maDonViFile) {
+      errors.push('Thiếu Mã đơn vị');
+    } else if (!matchesTargetUnit(maDonViFile, targetUnit)) {
+      errors.push(
+        `Mã đơn vị "${maDonViFile}" không khớp đơn vị đang rà soát (${unitDisplayLabel(targetUnit)})`
+      );
+    }
+
+    const mappedLoai = normalizeLoaiUnc(rawLoai);
+    if (!mappedLoai || !ALLOWED_UNC_TYPES.has(mappedLoai)) {
+      errors.push('Loại UNC chỉ được phép là Thu, Thoái thu hoặc Trả thừa');
+    }
+
+    const parsedAmount = parseExcelNumber(rawTien);
+    const soTienUnc = parsedAmount !== null ? Math.round(parsedAmount) : 0;
+    if (parsedAmount === null) {
+      errors.push('Số tiền không hợp lệ');
+    } else if (mappedLoai === 'Thu' && soTienUnc <= 0) {
+      errors.push('Loại UNC là Thu thì số tiền phải > 0');
+    } else if ((mappedLoai === 'Thoái thu' || mappedLoai === 'Trả thừa') && soTienUnc >= 0) {
+      errors.push(`Loại UNC là ${mappedLoai} thì số tiền phải < 0`);
+    }
+
+    let status: ReconciledUncRow['status'] = 'new';
+    const messages = [...errors];
+
+    if (errors.length === 0 && ngayUnc && mappedLoai) {
+      const sig = makeUncSignature({ soUnc, ngayUnc, soTienUnc, loaiUnc: mappedLoai });
+      if (existingSigs.has(sig)) {
+        status = 'duplicate';
+        messages.push('Đã tồn tại UNC trùng khớp toàn bộ thông tin trên Bảng đối chiếu');
+      } else if (seenFileSigs.has(sig)) {
+        status = 'duplicate';
+        messages.push(`Trùng toàn bộ thông tin với dòng ${seenFileSigs.get(sig)} trong file`);
+      } else {
+        seenFileSigs.set(sig, r);
+      }
+    } else {
+      status = 'error';
+    }
+
+    rows.push({
+      rowNum: r,
+      soUnc,
+      ngayUnc: ngayUnc ?? toStr(rawNgay),
+      maDonViFile,
+      soTienUnc,
+      loaiUnc: mappedLoai ?? rawLoai,
+      status,
+      messages,
+    });
+  }
+
+  let newCount = 0;
+  let duplicateCount = 0;
+  let errorCount = 0;
+  for (const row of rows) {
+    if (row.status === 'new') newCount++;
+    else if (row.status === 'duplicate') duplicateCount++;
+    else errorCount++;
+  }
+
+  return {
+    rows,
+    stats: {
+      total: rows.length,
+      newCount,
+      duplicateCount,
+      errorCount,
+    },
+  };
+}
+
+// =====================================================================
+// 2. PHÁT SINH TĂNG, GIẢM (8. PS tang giam.xlsx)
+// =====================================================================
+
+export interface ParseCachedSourceResult<T> {
+  fileError?: string;
+  rows: T[];
+  rowErrors: string[];
+}
+
+function parseGhiChuPsField(raw: string): {
+  namPs: number;
+  thangPs: number;
+  phuongAn: string;
+} | null {
+  const s = raw.trim();
+  if (s.length >= 10) {
+    const nam = Number(s.slice(0, 4));
+    const thang = Number(s.slice(4, 6));
+    const paExact = s.slice(8, 10).trim().toUpperCase();
+    if (
+      Number.isInteger(nam) &&
+      nam >= 2000 &&
+      nam <= 2100 &&
+      Number.isInteger(thang) &&
+      thang >= 1 &&
+      thang <= 12 &&
+      /^[A-Z0-9]{2}$/.test(paExact)
+    ) {
+      return { namPs: nam, thangPs: thang, phuongAn: paExact };
+    }
+  }
+  const match = /^(\d{4})(\d{2})[^A-Za-z0-9]*([A-Za-z0-9]{2})/.exec(s);
+  if (match) {
+    const nam = Number(match[1]);
+    const thang = Number(match[2]);
+    const phuongAn = match[3]!.toUpperCase();
+    if (thang >= 1 && thang <= 12 && nam >= 2000 && nam <= 2100) {
+      return { namPs: nam, thangPs: thang, phuongAn };
+    }
+  }
+  return null;
+}
+
+export async function parseUnitPsTangGiamFile(
+  buffer: ArrayBuffer,
+  targetUnit: TargetUnitCodes
+): Promise<ParseCachedSourceResult<CachedPsTangGiamRow>> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  if (!ws || ws.rowCount < 1) {
+    return { fileError: 'File Excel trống hoặc không tìm thấy trang tính dữ liệu.', rows: [], rowErrors: [] };
+  }
+
+  const colMap = buildHeaderColMap(ws);
+  const colMaDv = findCol(colMap, 'Mã đơn vị', 'Mã đơn vị mới');
+  const colHoTen = findCol(colMap, 'Họ tên', 'Họ và tên');
+  const colSoBhxh = findCol(colMap, 'Mã số BHXH');
+  const colLuongCu = findCol(colMap, 'Mức lương cũ');
+  const colLuongMoi = findCol(colMap, 'Mức lương mới');
+  const colTuThang = findCol(colMap, 'Từ tháng năm');
+  const colDenThang = findCol(colMap, 'Đến tháng năm');
+  const colGhiChuPs = findCol(colMap, 'Ghi chú PS');
+  const colNgayPs = findCol(colMap, 'Ngày PS');
+
+  if (!colMaDv || !colSoBhxh || !colLuongCu || !colLuongMoi || !colGhiChuPs || !colNgayPs) {
+    return {
+      fileError:
+        'Cấu trúc cột dòng 1 không khớp mẫu "8. PS tang giam.xlsx" (Mã đơn vị | Họ tên | Mã số BHXH | Mức lương cũ | Mức lương mới | Từ tháng năm | Đến tháng năm | Ghi chú PS | Ngày PS).',
+      rows: [],
+      rowErrors: [],
+    };
+  }
+
+  const rows: CachedPsTangGiamRow[] = [];
+  const rowErrors: string[] = [];
+
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const maDonVi = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+    const hoTen = colHoTen ? toStr(readCell(ws.getCell(r, colHoTen))) : '';
+    const soBhxh = toStr(readCell(ws.getCell(r, colSoBhxh)));
+    const ghiChuPs = toStr(readCell(ws.getCell(r, colGhiChuPs)));
+    const rawNgayPs = readCell(ws.getCell(r, colNgayPs));
+
+    if (!maDonVi && !soBhxh && !ghiChuPs) continue;
+
+    if (!matchesTargetUnit(maDonVi, targetUnit)) {
+      rowErrors.push(`Dòng ${r}: Mã đơn vị "${maDonVi}" không khớp đơn vị ${unitDisplayLabel(targetUnit)}.`);
+      continue;
+    }
+    if (!soBhxh) {
+      rowErrors.push(`Dòng ${r}: Thiếu Mã số BHXH.`);
+      continue;
+    }
+    const parsedGc = parseGhiChuPsField(ghiChuPs);
+    if (!parsedGc) {
+      rowErrors.push(`Dòng ${r}: Không đọc được Năm/Tháng/Phương án từ Ghi chú PS ("${ghiChuPs}").`);
+      continue;
+    }
+    const ngayPs = parseExcelDate(rawNgayPs);
+    if (!ngayPs) {
+      rowErrors.push(`Dòng ${r}: Ngày PS không đúng định dạng dd/mm/yyyy.`);
+      continue;
+    }
+
+    const mucLuongCu = Math.round(parseExcelNumber(readCell(ws.getCell(r, colLuongCu))) ?? 0);
+    const mucLuongMoi = Math.round(parseExcelNumber(readCell(ws.getCell(r, colLuongMoi))) ?? 0);
+    const tuThangNam = colTuThang ? toStr(readCell(ws.getCell(r, colTuThang))) : '';
+    const denThangNam = colDenThang ? toStr(readCell(ws.getCell(r, colDenThang))) : '';
+
+    rows.push({
+      rowNum: r,
+      maDonVi,
+      hoTen,
+      soBhxh,
+      mucLuongCu,
+      mucLuongMoi,
+      tuThangNam,
+      denThangNam,
+      ghiChuPs,
+      namPs: parsedGc.namPs,
+      thangPs: parsedGc.thangPs,
+      phuongAn: parsedGc.phuongAn,
+      ngayPs,
+    });
+  }
+
+  return { rows, rowErrors };
+}
+
+// =====================================================================
+// 3. DANH SÁCH THAM GIA THÁNG 12 NĂM TRƯỚC (9. DSTG thang 12 nam truoc.xlsx)
+// =====================================================================
+
+export async function parseUnitDstgThang12File(
+  buffer: ArrayBuffer,
+  targetUnit: TargetUnitCodes
+): Promise<ParseCachedSourceResult<CachedDstgRow>> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  if (!ws || ws.rowCount < 1) {
+    return { fileError: 'File Excel trống hoặc không tìm thấy trang tính dữ liệu.', rows: [], rowErrors: [] };
+  }
+
+  const colMap = buildHeaderColMap(ws);
+  const colMaDv = findCol(colMap, 'maDvi', 'MA_DON_VI', 'Mã đơn vị');
+  const colSoBhxh = findCol(colMap, 'soBhxh', 'SO_SO_BHXH', 'Mã số BHXH');
+  const colHoTen = findCol(colMap, 'hoTen', 'HO_VA_TEN');
+  const colMucLuong = findCol(colMap, 'mucLuong', 'MUC_LUONG');
+  const colMaQt = findCol(colMap, 'maQt', 'MA_QT');
+  const colPa = findCol(colMap, 'pa', 'GHI_CHU');
+  const colTuThang = findCol(colMap, 'tuThang', 'TU_THANG');
+  const colSoThang = findCol(colMap, 'soThang', 'SO_THANG');
+  const colTyLeNsnn = findCol(colMap, 'tyLeNsnn', 'TY_LE_NSNN');
+
+  if (!colMaDv || !colSoBhxh || !colMucLuong || !colMaQt || !colTuThang || !colSoThang) {
+    return {
+      fileError:
+        'Cấu trúc cột dòng 1 không khớp mẫu "9. DSTG thang 12 nam truoc.xlsx" (thiếu một trong các cột: maDvi, soBHXH, mucLuong, maQT, tuThang, soThang).',
+      rows: [],
+      rowErrors: [],
+    };
+  }
+
+  const rows: CachedDstgRow[] = [];
+  const rowErrors: string[] = [];
+
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const maDonVi = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+    const soBhxh = toStr(readCell(ws.getCell(r, colSoBhxh)));
+    const hoTen = colHoTen ? toStr(readCell(ws.getCell(r, colHoTen))) : '';
+
+    if (!maDonVi && !soBhxh) continue;
+
+    if (!matchesTargetUnit(maDonVi, targetUnit)) {
+      rowErrors.push(`Dòng ${r}: Mã đơn vị "${maDonVi}" không khớp đơn vị ${unitDisplayLabel(targetUnit)}.`);
+      continue;
+    }
+    if (!soBhxh) {
+      rowErrors.push(`Dòng ${r}: Thiếu Mã số BHXH.`);
+      continue;
+    }
+
+    const qt = normalizeMaQt(readCell(ws.getCell(r, colMaQt)));
+    if (!qt) {
+      rowErrors.push(`Dòng ${r}: Mã đợt phát sinh (maQT) không hợp lệ ("${toStr(readCell(ws.getCell(r, colMaQt)))}").`);
+      continue;
+    }
+
+    const tuYm = parseYearMonthFlexible(readCell(ws.getCell(r, colTuThang)));
+    const soThangNum = parseExcelNumber(readCell(ws.getCell(r, colSoThang)));
+    const soThang = soThangNum !== null ? Math.trunc(soThangNum) : 0;
+    if (!tuYm || soThang <= 0) {
+      rowErrors.push(`Dòng ${r}: tuThang hoặc soThang không hợp lệ.`);
+      continue;
+    }
+
+    const mucLuong = Math.round(parseExcelNumber(readCell(ws.getCell(r, colMucLuong))) ?? 0);
+    const tyLeNsnnRaw = colTyLeNsnn ? parseExcelNumber(readCell(ws.getCell(r, colTyLeNsnn))) : null;
+    const tyLeNsnn =
+      tyLeNsnnRaw !== null
+        ? tyLeNsnnRaw > 0 && tyLeNsnnRaw < 1
+          ? tyLeNsnnRaw * 100
+          : tyLeNsnnRaw
+        : undefined;
+    const hsdEndIdx = toMonthIndex(tuYm.year, tuYm.month) + soThang - 1;
+
+    rows.push({
+      rowNum: r,
+      maDonVi,
+      hoTen,
+      soBhxh,
+      mucLuong,
+      maQt: qt.maQt,
+      namPs: qt.namPs,
+      thangPs: qt.thangPs,
+      dotPs: qt.dotPs,
+      pa: colPa ? toStr(readCell(ws.getCell(r, colPa))).toUpperCase() : '',
+      tuThang: tuYm.month,
+      tuNam: tuYm.year,
+      soThang,
+      hsdEndIdx,
+      tyLeNsnn,
+    });
+  }
+
+  return { rows, rowErrors };
+}
+
+// =====================================================================
+// 4. DỮ LIỆU D03a-TS (10. D03a-TS.xlsx — hỗ trợ nhiều file)
+// =====================================================================
+
+export async function parseUnitD03aFiles(
+  files: ReadonlyArray<{ name: string; buffer: ArrayBuffer }>,
+  targetUnit: TargetUnitCodes
+): Promise<ParseCachedSourceResult<CachedD03aRow>> {
+  const allRows: CachedD03aRow[] = [];
+  const allErrors: string[] = [];
+
+  for (const file of files) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(file.buffer);
+    const ws = wb.worksheets[0];
+    if (!ws || ws.rowCount < 1) {
+      return {
+        fileError: `File "${file.name}" trống hoặc không tìm thấy trang tính dữ liệu.`,
+        rows: [],
+        rowErrors: [],
+      };
+    }
+
+    const colMap = buildHeaderColMap(ws);
+    const colHoTen = findCol(colMap, 'HO_VA_TEN');
+    const colSoBhxh = findCol(colMap, 'SO_SO_BHXH');
+    const colMucLuong = findCol(colMap, 'MUC_LUONG');
+    const colMaDv = findCol(colMap, 'MA_DON_VI');
+    const colTyLeNsnn = findCol(colMap, 'TY_LE_NSNN');
+    const colTuThang = findCol(colMap, 'TU_THANG');
+    const colDenThang = findCol(colMap, 'DEN_THANG');
+    const colSoThang = findCol(colMap, 'SO_THANG');
+    const colGhiChu = findCol(colMap, 'GHI_CHU');
+    const colMaQt = findCol(colMap, 'MA_QT');
+    const colType = findCol(colMap, 'TYPE');
+
+    if (
+      !colSoBhxh ||
+      !colMucLuong ||
+      !colMaDv ||
+      !colTyLeNsnn ||
+      !colTuThang ||
+      !colDenThang ||
+      !colSoThang ||
+      !colGhiChu ||
+      !colMaQt ||
+      !colType
+    ) {
+      return {
+        fileError: `File "${file.name}" không khớp cấu trúc mẫu "10. D03a-TS.xlsx" (thiếu một trong các cột: SO_SO_BHXH, MUC_LUONG, MA_DON_VI, TY_LE_NSNN, TU_THANG, DEN_THANG, SO_THANG, GHI_CHU, MA_QT, TYPE).`,
+        rows: [],
+        rowErrors: [],
+      };
+    }
+
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const maDonVi = toStr(readCell(ws.getCell(r, colMaDv))).toUpperCase();
+      const soBhxh = toStr(readCell(ws.getCell(r, colSoBhxh)));
+      const rawType = toStr(readCell(ws.getCell(r, colType))).toUpperCase();
+      if (!maDonVi && !soBhxh && !rawType) continue;
+
+      if (!matchesTargetUnit(maDonVi, targetUnit)) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): Mã đơn vị "${maDonVi}" không khớp đơn vị ${unitDisplayLabel(targetUnit)}.`
+        );
+        continue;
+      }
+      if (!soBhxh) {
+        allErrors.push(`${file.name} (dòng ${r}): Thiếu SO_SO_BHXH.`);
+        continue;
+      }
+      if (rawType !== 'T' && rawType !== 'G') {
+        allErrors.push(`${file.name} (dòng ${r}): TYPE chỉ chấp nhận "T" hoặc "G" (đang là "${rawType}").`);
+        continue;
+      }
+
+      const qt = normalizeMaQt(readCell(ws.getCell(r, colMaQt)));
+      if (!qt) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): MA_QT không hợp lệ ("${toStr(readCell(ws.getCell(r, colMaQt)))}").`
+        );
+        continue;
+      }
+
+      const tuYm = parseYearMonthFlexible(readCell(ws.getCell(r, colTuThang)));
+      const denYm = parseYearMonthFlexible(readCell(ws.getCell(r, colDenThang)));
+      const soThangNum = parseExcelNumber(readCell(ws.getCell(r, colSoThang)));
+      const soThang = soThangNum !== null ? Math.trunc(soThangNum) : 0;
+
+      if (!tuYm || !denYm || soThang <= 0) {
+        allErrors.push(`${file.name} (dòng ${r}): TU_THANG, DEN_THANG hoặc SO_THANG không hợp lệ.`);
+        continue;
+      }
+
+      const mucLuong = Math.round(parseExcelNumber(readCell(ws.getCell(r, colMucLuong))) ?? 0);
+      const rawNsnn = parseExcelNumber(readCell(ws.getCell(r, colTyLeNsnn)));
+      const tyLeNsnn =
+        rawNsnn !== null
+          ? rawNsnn > 0 && rawNsnn < 1
+            ? rawNsnn * 100
+            : rawNsnn
+          : null;
+
+      allRows.push({
+        sourceFile: file.name,
+        rowNum: r,
+        maDonVi,
+        hoTen: colHoTen ? toStr(readCell(ws.getCell(r, colHoTen))) : '',
+        soBhxh,
+        mucLuong,
+        tyLeNsnn,
+        tuThang: tuYm.month,
+        tuNam: tuYm.year,
+        denThangD03a: denYm.month,
+        denNamD03a: denYm.year,
+        soThang,
+        phuongAn: toStr(readCell(ws.getCell(r, colGhiChu))).toUpperCase(),
+        maQt: qt.maQt,
+        namPs: qt.namPs,
+        thangPs: qt.thangPs,
+        dotPs: qt.dotPs,
+        type: rawType,
+      });
+    }
+  }
+
+  return { rows: allRows, rowErrors: allErrors };
+}
+
+// =====================================================================
+// 5. BỘ RÀ SOÁT, CHUẨN HÓA MỨC LƯƠNG GIẢM & PHÂN LOẠI D03a-TS
+// =====================================================================
+
+export interface D03aWarningItem {
+  soBhxh: string;
+  hoTen: string;
+  maQt: string;
+  phuongAn: string;
+  mucLuong: number;
+  tuThangDisplay: string;
+  denThangD03aDisplay: string;
+  hsdEndPrevDisplay?: string;
+  soThang: number;
+  sourceFile: string;
+  rowNum: number;
+  lyDo: string;
+}
+
+export interface AnalyzedImportGroup {
+  groupKey: string;
+  maQt: string;
+  namPs: number;
+  thangPs: number;
+  dotPs: number;
+  loaiPs: 'Tăng cấp thẻ' | 'Giảm hoàn trả';
+  mucLuong: number;
+  tyLeNsnn: number | null;
+  donGiaDtCalc: number | null;
+  mucDongId: string;
+  soLuong: number; // dương cho Tăng cấp thẻ, âm cho Giảm hoàn trả
+  tuThang: number;
+  tuNam: number;
+  denThang: number; // tháng hết HSD trên Bảng đối chiếu (khác DEN_THANG trên D03a)
+  denNam: number;
+  expectedAmount: number;
+  status: 'ready' | 'warning_diff_amount' | 'needs_rate' | 'blocked_duplicate';
+  message?: string;
+}
+
+export interface D03aAnalysisResult {
+  groups: AnalyzedImportGroup[];
+  warnings: {
+    boSungTang: D03aWarningItem[];
+    boSungGiam: D03aWarningItem[];
+    giamChuaKipThoi: D03aWarningItem[];
+    giamKhongLichSuTang: D03aWarningItem[];
+  };
+  stats: {
+    totalD03a: number;
+    skippedZeroSalary: number;
+    giamKipThoi: number;
+    candidateIndividuals: number;
+  };
+}
+
+interface CandidateIndividual {
+  maQt: string;
+  namPs: number;
+  thangPs: number;
+  dotPs: number;
+  loaiPs: 'Tăng cấp thẻ' | 'Giảm hoàn trả';
+  mucLuong: number;
+  tyLeNsnn: number | null;
+  donGiaDtCalc: number | null;
+  mucDongId: string;
+  sign: 1 | -1;
+  tuThang: number;
+  tuNam: number;
+  denThang: number;
+  denNam: number;
+}
+
+function matchMucDongByPriceAndNsnn(
+  donGiaDtCalc: number | null,
+  tyLeNsnn: number | null,
+  mucDongs: ReadonlyArray<MucDongConfig>
+): MucDongConfig | undefined {
+  if (donGiaDtCalc === null) return undefined;
+  const expectedTyLeDt = tyLeNsnn !== null ? (100 - tyLeNsnn) / 100 : null;
+  if (expectedTyLeDt !== null) {
+    const exactBoth = mucDongs.find(
+      (m) => m.donGiaDt === donGiaDtCalc && Math.abs(m.tyLeDt - expectedTyLeDt) < 0.01
+    );
+    if (exactBoth) return exactBoth;
+  }
+  return mucDongs.find((m) => m.donGiaDt === donGiaDtCalc);
+}
+
+function makeWarningItem(
+  row: CachedD03aRow,
+  mucLuong: number,
+  lyDo: string,
+  hsdEndPrevIdx?: number
+): D03aWarningItem {
+  const prev = hsdEndPrevIdx !== undefined ? fromMonthIndex(hsdEndPrevIdx) : null;
+  return {
+    soBhxh: row.soBhxh,
+    hoTen: row.hoTen,
+    maQt: row.maQt,
+    phuongAn: row.phuongAn,
+    mucLuong,
+    tuThangDisplay: formatYmDisplay(row.tuNam, row.tuThang),
+    denThangD03aDisplay: formatYmDisplay(row.denNamD03a, row.denThangD03a),
+    hsdEndPrevDisplay: prev ? formatYmDisplay(prev.year, prev.month) : undefined,
+    soThang: row.soThang,
+    sourceFile: row.sourceFile,
+    rowNum: row.rowNum,
+    lyDo,
+  };
+}
+
+export function analyzeUnitD03aImport(params: {
+  d03aRows: ReadonlyArray<CachedD03aRow>;
+  psTangGiamRows: ReadonlyArray<CachedPsTangGiamRow>;
+  dstgThang12Rows: ReadonlyArray<CachedDstgRow>;
+  unit: DonViKyInput;
+  mucDongs: ReadonlyArray<MucDongConfig>;
+}): D03aAnalysisResult {
+  const { d03aRows, psTangGiamRows, dstgThang12Rows, unit, mucDongs } = params;
+  const mucDongMap = new Map(mucDongs.map((m) => [m.id, m]));
+
+  // Bước 1: Chuẩn bị tra cứu Mức lương cũ từ 8. PS tăng giảm theo (soBhxh, namPs, thangPs, phuongAn), xếp theo Ngày PS tăng dần
+  const psTgMap = new Map<string, CachedPsTangGiamRow[]>();
+  for (const r of psTangGiamRows) {
+    const key = `${r.soBhxh}__${r.namPs}__${r.thangPs}__${r.phuongAn}`;
+    const list = psTgMap.get(key) ?? [];
+    list.push(r);
+    psTgMap.set(key, list);
+  }
+  for (const list of psTgMap.values()) {
+    list.sort((a, b) => a.ngayPs.localeCompare(b.ngayPs) || a.rowNum - b.rowNum);
+  }
+
+  // Ghép 1-1 theo thứ tự mã đợt phát sinh tăng dần cho các dòng giảm (TYPE = G) cùng (soBhxh, namPs, thangPs, phuongAn)
+  const d03aGRows = d03aRows.filter((r) => r.type === 'G');
+  const gBuckets = new Map<string, CachedD03aRow[]>();
+  for (const r of d03aGRows) {
+    const key = `${r.soBhxh}__${r.namPs}__${r.thangPs}__${r.phuongAn}`;
+    const list = gBuckets.get(key) ?? [];
+    list.push(r);
+    gBuckets.set(key, list);
+  }
+  const matchedOldSalaryForGRow = new Map<CachedD03aRow, number>();
+  for (const [key, gList] of gBuckets.entries()) {
+    gList.sort((a, b) => a.maQt.localeCompare(b.maQt) || a.rowNum - b.rowNum);
+    const tgList = psTgMap.get(key) ?? [];
+    gList.forEach((gRow, idx) => {
+      const matched = tgList[idx] ?? (tgList.length === 1 ? tgList[0] : undefined);
+      matchedOldSalaryForGRow.set(gRow, matched?.mucLuongCu ?? 0);
+    });
+  }
+
+  // Bước 2: Lọc bỏ dòng có mức lương = 0/trống và phân loại Phát sinh bổ sung (DEN_THANG < Tháng PS tại MA_QT)
+  let skippedZeroSalary = 0;
+  let giamKipThoi = 0;
+  const boSungTang: D03aWarningItem[] = [];
+  const boSungGiam: D03aWarningItem[] = [];
+  const giamChuaKipThoi: D03aWarningItem[] = [];
+  const giamKhongLichSuTang: D03aWarningItem[] = [];
+
+  type TimelineEvent =
+    | {
+        kind: 'INC_DSTG';
+        soBhxh: string;
+        namPs: number;
+        thangPs: number;
+        dotPs: number;
+        hsdEndIdx: number;
+        tyLeNsnn: number | null;
+      }
+    | {
+        kind: 'INC_T';
+        row: CachedD03aRow;
+        mucLuong: number;
+        hsdEndIdx: number;
+      }
+    | {
+        kind: 'DEC_G';
+        row: CachedD03aRow;
+        mucLuong: number;
+      };
+
+  const timelineByPerson = new Map<string, TimelineEvent[]>();
+  const pushTimeline = (soBhxh: string, ev: TimelineEvent) => {
+    const list = timelineByPerson.get(soBhxh) ?? [];
+    list.push(ev);
+    timelineByPerson.set(soBhxh, list);
+  };
+
+  for (const dstg of dstgThang12Rows) {
+    pushTimeline(dstg.soBhxh, {
+      kind: 'INC_DSTG',
+      soBhxh: dstg.soBhxh,
+      namPs: dstg.namPs,
+      thangPs: dstg.thangPs,
+      dotPs: dstg.dotPs,
+      hsdEndIdx: dstg.hsdEndIdx,
+      tyLeNsnn: dstg.tyLeNsnn ?? null,
+    });
+  }
+
+  const candidates: CandidateIndividual[] = [];
+
+  for (const row of d03aRows) {
+    const resolvedSalary =
+      row.type === 'T' ? row.mucLuong : (matchedOldSalaryForGRow.get(row) ?? 0);
+
+    // Mục 6: Bỏ qua nếu mức lương bằng 0 hoặc trống
+    if (resolvedSalary <= 0) {
+      skippedZeroSalary++;
+      continue;
+    }
+
+    const maQtMonthIdx = toMonthIndex(row.namPs, row.thangPs);
+    const denThangD03aIdx = toMonthIndex(row.denNamD03a, row.denThangD03a);
+
+    if (row.type === 'T') {
+      if (denThangD03aIdx < maQtMonthIdx) {
+        boSungTang.push(
+          makeWarningItem(
+            row,
+            resolvedSalary,
+            `DEN_THANG (${formatYmDisplay(row.denNamD03a, row.denThangD03a)}) < Tháng PS (${formatYmDisplay(row.namPs, row.thangPs)})`
+          )
+        );
+        continue;
+      }
+      // Đến tháng tại Bảng đối chiếu = tháng hết HSD tính từ TU_THANG + SO_THANG - 1
+      const hsdEndIdx = toMonthIndex(row.tuNam, row.tuThang) + row.soThang - 1;
+      const denHsd = fromMonthIndex(hsdEndIdx);
+      const tyLeNsnn = row.tyLeNsnn ?? 0;
+      const donGiaDtCalc = roundHalfAwayFromZero(
+        new Decimal(resolvedSalary).times(0.045).times((100 - tyLeNsnn) / 100),
+        0
+      );
+      const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, tyLeNsnn, mucDongs);
+
+      candidates.push({
+        maQt: row.maQt,
+        namPs: row.namPs,
+        thangPs: row.thangPs,
+        dotPs: row.dotPs,
+        loaiPs: 'Tăng cấp thẻ',
+        mucLuong: resolvedSalary,
+        tyLeNsnn,
+        donGiaDtCalc,
+        mucDongId: md?.id ?? '',
+        sign: 1,
+        tuThang: row.tuThang,
+        tuNam: row.tuNam,
+        denThang: denHsd.month,
+        denNam: denHsd.year,
+      });
+
+      pushTimeline(row.soBhxh, {
+        kind: 'INC_T',
+        row,
+        mucLuong: resolvedSalary,
+        hsdEndIdx,
+      });
+    } else {
+      if (denThangD03aIdx < maQtMonthIdx) {
+        boSungGiam.push(
+          makeWarningItem(
+            row,
+            resolvedSalary,
+            `DEN_THANG (${formatYmDisplay(row.denNamD03a, row.denThangD03a)}) < Tháng PS (${formatYmDisplay(row.namPs, row.thangPs)})`
+          )
+        );
+        continue;
+      }
+      pushTimeline(row.soBhxh, {
+        kind: 'DEC_G',
+        row,
+        mucLuong: resolvedSalary,
+      });
+    }
+  }
+
+  // Bước 3: Duyệt lịch sử từng mã số BHXH để rà soát các dòng Phát sinh giảm
+  const eventRank = (ev: TimelineEvent): [number, number, number, number] => {
+    if (ev.kind === 'INC_DSTG') return [ev.namPs, ev.thangPs, ev.dotPs, 0];
+    if (ev.kind === 'INC_T') return [ev.row.namPs, ev.row.thangPs, ev.row.dotPs, 1];
+    return [ev.row.namPs, ev.row.thangPs, ev.row.dotPs, 2];
+  };
+
+  for (const events of timelineByPerson.values()) {
+    events.sort((a, b) => {
+      const ra = eventRank(a);
+      const rb = eventRank(b);
+      return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2] || ra[3] - rb[3];
+    });
+
+    let activeHsdEndIdx: number | null = null;
+    let lastTyLeNsnn: number | null = null;
+
+    for (const ev of events) {
+      if (ev.kind === 'INC_DSTG') {
+        activeHsdEndIdx =
+          activeHsdEndIdx === null ? ev.hsdEndIdx : Math.max(activeHsdEndIdx, ev.hsdEndIdx);
+        if (ev.tyLeNsnn !== null) {
+          lastTyLeNsnn = ev.tyLeNsnn;
+        }
+      } else if (ev.kind === 'INC_T') {
+        activeHsdEndIdx =
+          activeHsdEndIdx === null ? ev.hsdEndIdx : Math.max(activeHsdEndIdx, ev.hsdEndIdx);
+        lastTyLeNsnn = ev.row.tyLeNsnn ?? 0;
+      } else {
+        const row = ev.row;
+        if (activeHsdEndIdx === null) {
+          giamKhongLichSuTang.push(
+            makeWarningItem(
+              row,
+              ev.mucLuong,
+              'Không tìm thấy lịch sử tăng trong DSTG tháng 12 năm trước hoặc D03a-TS'
+            )
+          );
+          continue;
+        }
+
+        const currentHsdEnd: number = activeHsdEndIdx;
+        const tuThangIdx: number = toMonthIndex(row.tuNam, row.tuThang);
+        const expectedNextIdx: number = currentHsdEnd + 1;
+
+        if (tuThangIdx === expectedNextIdx) {
+          giamKipThoi++;
+          continue;
+        }
+
+        if (tuThangIdx > expectedNextIdx) {
+          giamChuaKipThoi.push(
+            makeWarningItem(
+              row,
+              ev.mucLuong,
+              'Từ tháng giảm lớn hơn Tháng hết HSD + 1 (giảm chưa kịp thời)',
+              currentHsdEnd
+            )
+          );
+          continue;
+        }
+
+        // tuThangIdx < currentHsdEnd + 1 -> Giảm hoàn trả (Từ tháng = TU_THANG D03a, Đến tháng = Tháng hết HSD)
+        const denHsd = fromMonthIndex(currentHsdEnd);
+        // Lấy tỷ lệ NSNN từ phát sinh tăng trước đó; fallback tỷ lệ trên dòng giảm nếu dòng trước không có (DSTG)
+        const effectiveTyLeNsnn = lastTyLeNsnn !== null ? lastTyLeNsnn : row.tyLeNsnn;
+        const donGiaDtCalc =
+          effectiveTyLeNsnn !== null
+            ? roundHalfAwayFromZero(
+                new Decimal(ev.mucLuong).times(0.045).times((100 - effectiveTyLeNsnn) / 100),
+                0
+              )
+            : null;
+        const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, effectiveTyLeNsnn, mucDongs);
+
+        candidates.push({
+          maQt: row.maQt,
+          namPs: row.namPs,
+          thangPs: row.thangPs,
+          dotPs: row.dotPs,
+          loaiPs: 'Giảm hoàn trả',
+          mucLuong: ev.mucLuong,
+          tyLeNsnn: effectiveTyLeNsnn,
+          donGiaDtCalc,
+          mucDongId: md?.id ?? '',
+          sign: -1,
+          tuThang: row.tuThang,
+          tuNam: row.tuNam,
+          denThang: denHsd.month,
+          denNam: denHsd.year,
+        });
+
+        activeHsdEndIdx = tuThangIdx - 1;
+      }
+    }
+  }
+
+  // Bước 4: Gom nhóm theo (MA_QT, Loại PS, Mức đóng / Đơn giá, Từ tháng/năm, Đến tháng/năm)
+  const groupedMap = new Map<string, Omit<AnalyzedImportGroup, 'expectedAmount' | 'status' | 'message'>>();
+  for (const item of candidates) {
+    const rateKey = item.mucDongId || `RAW_${item.donGiaDtCalc ?? 'NONE'}_${item.mucLuong}`;
+    const groupKey = `${item.maQt}__${item.loaiPs}__${rateKey}__${item.tuNam}-${item.tuThang}__${item.denNam}-${item.denThang}`;
+    const existing = groupedMap.get(groupKey);
+    if (existing) {
+      existing.soLuong += item.sign;
+    } else {
+      groupedMap.set(groupKey, {
+        groupKey,
+        maQt: item.maQt,
+        namPs: item.namPs,
+        thangPs: item.thangPs,
+        dotPs: item.dotPs,
+        loaiPs: item.loaiPs,
+        mucLuong: item.mucLuong,
+        tyLeNsnn: item.tyLeNsnn,
+        donGiaDtCalc: item.donGiaDtCalc,
+        mucDongId: item.mucDongId,
+        soLuong: item.sign,
+        tuThang: item.tuThang,
+        tuNam: item.tuNam,
+        denThang: item.denThang,
+        denNam: item.denNam,
+      });
+    }
+  }
+
+  // Bước 5: Đối chiếu trùng sau khi gom nhóm với SL năm trước và Bảng đối chiếu hiện có
+  const calcPsDtAmount = (p: PhatSinhInput): number => {
+    const md = mucDongMap.get(p.mucDongId);
+    if (!md) return 0;
+    const months = intervalLength(
+      toMonthIndex(p.tuNam, p.tuThang),
+      toMonthIndex(p.denNam, p.denThang)
+    );
+    return new Decimal(months).times(md.donGiaDt).times(p.soLuong).toNumber();
+  };
+
+  const slByBatch = new Map<string, number[]>();
+  for (const p of unit.slNamTruoc) {
+    const key = `${p.namPs}.${p.thangPs}.${p.dotPs}__${p.loaiPs}`;
+    const list = slByBatch.get(key) ?? [];
+    list.push(calcPsDtAmount(p));
+    slByBatch.set(key, list);
+  }
+
+  const cumsByBatch = new Map<string, number[]>();
+  for (const cum of unit.cums) {
+    for (const p of cum.phatSinhs) {
+      const key = `${p.namPs}.${p.thangPs}.${p.dotPs}__${p.loaiPs}`;
+      const list = cumsByBatch.get(key) ?? [];
+      list.push(calcPsDtAmount(p));
+      cumsByBatch.set(key, list);
+    }
+  }
+
+  const groups: AnalyzedImportGroup[] = Array.from(groupedMap.values())
+    .sort(
+      (a, b) =>
+        a.namPs - b.namPs ||
+        a.thangPs - b.thangPs ||
+        a.dotPs - b.dotPs ||
+        a.loaiPs.localeCompare(b.loaiPs) ||
+        a.tuNam - b.tuNam ||
+        a.tuThang - b.tuThang
+    )
+    .map((g) => {
+      const md = mucDongMap.get(g.mucDongId);
+      const unitPrice = md?.donGiaDt ?? g.donGiaDtCalc ?? 0;
+      const months = intervalLength(
+        toMonthIndex(g.tuNam, g.tuThang),
+        toMonthIndex(g.denNam, g.denThang)
+      );
+      const expectedAmount = new Decimal(months).times(unitPrice).times(g.soLuong).toNumber();
+      const batchKey = `${g.namPs}.${g.thangPs}.${g.dotPs}__${g.loaiPs}`;
+
+      const slAmounts = slByBatch.get(batchKey);
+      const cumAmounts = cumsByBatch.get(batchKey);
+
+      const matchesAmount = (arr: number[] | undefined): boolean => {
+        if (!arr || arr.length === 0) return false;
+        const total = arr.reduce((acc, v) => acc + v, 0);
+        return arr.some((v) => v === expectedAmount) || total === expectedAmount;
+      };
+
+      let status: AnalyzedImportGroup['status'] = 'ready';
+      let message: string | undefined;
+
+      if (slAmounts && matchesAmount(slAmounts)) {
+        status = 'blocked_duplicate';
+        message = 'Đã có trong SL năm trước (trùng đợt và số tiền)';
+      } else if (cumAmounts && matchesAmount(cumAmounts)) {
+        status = 'blocked_duplicate';
+        message = 'Đã có trên Bảng đối chiếu (trùng đợt và số tiền)';
+      } else if (!g.mucDongId) {
+        status = 'needs_rate';
+        message =
+          g.donGiaDtCalc !== null
+            ? `Đơn giá ${g.donGiaDtCalc} chưa khớp danh mục Mức đóng — vui lòng chọn Mức đóng`
+            : 'Chưa xác định được Tỷ lệ NSNN / Mức đóng — vui lòng chọn Mức đóng trước khi thêm';
+      } else if (cumAmounts && cumAmounts.length > 0) {
+        status = 'warning_diff_amount';
+        message = 'Trùng mã đợt phát sinh trên Bảng đối chiếu nhưng khác số tiền — bấm thêm sẽ nối vào đợt sẵn có';
+      } else if (slAmounts && slAmounts.length > 0) {
+        status = 'warning_diff_amount';
+        message = 'Trùng mã đợt phát sinh trong SL năm trước nhưng khác số tiền';
+      }
+
+      return {
+        ...g,
+        expectedAmount,
+        status,
+        message,
+      };
+    });
+
+  return {
+    groups,
+    warnings: {
+      boSungTang,
+      boSungGiam,
+      giamChuaKipThoi,
+      giamKhongLichSuTang,
+    },
+    stats: {
+      totalD03a: d03aRows.length,
+      skippedZeroSalary,
+      giamKipThoi,
+      candidateIndividuals: candidates.length,
+    },
+  };
+}
+
+// =====================================================================
+// 6. XUẤT EXCEL DANH SÁCH CẢNH BÁO
+// =====================================================================
+
+export async function exportUnitImportWarningsExcel(
+  sheetTitle: string,
+  fileName: string,
+  rows: ReadonlyArray<D03aWarningItem>
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(sheetTitle.slice(0, 31));
+  ws.addRow([
+    'STT',
+    'Mã số BHXH',
+    'Họ và tên',
+    'Mã đợt PS (MA_QT)',
+    'Phương án',
+    'Mức lương',
+    'Từ tháng',
+    'Đến tháng (D03a)',
+    'Tháng hết HSD trước',
+    'Số tháng',
+    'File / Dòng',
+    'Nội dung cảnh báo',
+  ]);
+  ws.getRow(1).font = { bold: true };
+  rows.forEach((r, idx) => {
+    ws.addRow([
+      idx + 1,
+      r.soBhxh,
+      r.hoTen,
+      r.maQt,
+      r.phuongAn,
+      r.mucLuong,
+      r.tuThangDisplay,
+      r.denThangD03aDisplay,
+      r.hsdEndPrevDisplay ?? '',
+      r.soThang,
+      `${r.sourceFile} (d${r.rowNum})`,
+      r.lyDo,
+    ]);
+  });
+  await downloadWorkbookBuffer(wb, fileName);
+}

@@ -1,0 +1,25 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+.env
+.env.local
+.env.*.local
+
+# Never commit real unit/PII spreadsheet files or backups
+*.xlsx
+*.xls
+*.csv
+*.parquet
+*.docx
+*.pdf
+Mau Import/
+KE_HOACH_XAY_DUNG_WEB_APP_V2.html
+chay-web-app.bat
+supabase/.temp/
+!tests/fixtures/synthetic-*.xlsx
+
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

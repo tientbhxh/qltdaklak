@@ -1,0 +1,253 @@
+import ExcelJS from 'exceljs';
+import { describe, expect, it } from 'vitest';
+import type { KyBaoCao, MucDongConfig } from '@core/types';
+import type { DonViKyInput } from '../../types';
+import {
+  analyzeUnitD03aImport,
+  parseAndReconcileUnitUncFile,
+  parseUnitD03aFiles,
+  parseUnitDstgThang12File,
+  parseUnitPsTangGiamFile,
+} from '../unit-importers';
+
+const KY_2025: KyBaoCao = {
+  id: 'ky-2025',
+  maKy: '2025',
+  namHienTai: 2025,
+  namSau: 2026,
+  trangThai: 'open',
+  slNamTruocMode: 'carry_forward',
+};
+
+const MUC_DONG_65: MucDongConfig = {
+  id: 'md-65',
+  kyId: KY_2025.id,
+  maMuc: 'HSSV_65',
+  tenMuc: 'HSSV 65%',
+  luongCoSo: 2340000,
+  tyLeBhyt: 0.045,
+  tyLeDt: 0.65,
+  tyLeNs: 0.35,
+  tyLeNsTw: 0.3,
+  tyLeNsDp: 0.05,
+  donGiaDt: 68445,
+  donGiaNsTw: 31590,
+  donGiaNsDp: 5265,
+  donGiaNsTong: 36855,
+  donGiaTong: 105300,
+  isActive: true,
+};
+
+const MUC_DONG_45: MucDongConfig = {
+  id: 'md-45',
+  kyId: KY_2025.id,
+  maMuc: 'HSSV_45',
+  tenMuc: 'HSSV 45%',
+  luongCoSo: 2340000,
+  tyLeBhyt: 0.045,
+  tyLeDt: 0.45,
+  tyLeNs: 0.55,
+  tyLeNsTw: 0.5,
+  tyLeNsDp: 0.05,
+  donGiaDt: 47385,
+  donGiaNsTw: 52650,
+  donGiaNsDp: 5265,
+  donGiaNsTong: 57915,
+  donGiaTong: 105300,
+  isActive: true,
+};
+
+const TARGET_UNIT = { maDonVi: 'BD0088A', maDonViMoi: '6001326842SN9999999' };
+
+function makeBaseUnit(): DonViKyInput {
+  return {
+    ky: KY_2025,
+    maDonVi: TARGET_UNIT.maDonVi,
+    maDonViMoi: TARGET_UNIT.maDonViMoi,
+    tenDonVi: 'Trường mẫu thử',
+    csskbdThang: Array<boolean>(12).fill(true),
+    tyLeCsskbd: 0.05,
+    csskbdTreEmNoiTinh: 0,
+    csskbdTreEmNgoaiTinh: 0,
+    csskbdKhacNoiTinh: 0,
+    csskbdKhacNgoaiTinh: 0,
+    csskbdDaChi: 0,
+    thuLaoDaChi: 0,
+    thuLaoDieuChinh: 0,
+    trangThai: 'draft',
+    cums: [
+      {
+        id: 'cum-existing',
+        stt: 1,
+        tenCum: 'Đợt sẵn có',
+        uncs: [
+          {
+            id: 'u-ex-1',
+            soUnc: '0001',
+            soTienUnc: 5000000,
+            ngayUnc: '2025-01-10',
+            loaiUnc: 'Thu',
+          },
+        ],
+        phatSinhs: [
+          {
+            id: 'ps-ex-1',
+            cumId: 'cum-existing',
+            nguon: 'NAM_NAY',
+            namPs: 2025,
+            thangPs: 1,
+            dotPs: 1,
+            loaiPs: 'Tăng cấp thẻ',
+            mucDongId: MUC_DONG_65.id,
+            soLuong: 10,
+            tuThang: 1,
+            tuNam: 2025,
+            denThang: 12,
+            denNam: 2025,
+          },
+        ],
+      },
+    ],
+    slNamTruoc: [],
+    d11Records: [],
+    c12Imports: [],
+  };
+}
+
+async function makeBuffer(rows: unknown[][]): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sheet1');
+  rows.forEach((r) => ws.addRow(r));
+  return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+}
+
+describe('unit-importers: UNC & D03a-TS full workflow', () => {
+  it('validates 7. UNC types/signs/unit codes and detects 4-field duplicates', async () => {
+    const buf = await makeBuffer([
+      ['Số UNC', 'Ngày UNC', 'Mã đơn vị mới', 'Số tiền', 'Loại UNC'],
+      ['0001', '10/01/2025', '6001326842SN9999999', 5000000, 'Thu'], // duplicate 4 fields
+      ['0002', '12/01/2025', 'BD0088A', 8000000, 'Thu'], // new (matches old code too)
+      ['0003', '15/01/2025', '6001326842SN9999999', -1200000, 'Thoái thu'], // new valid negative
+      ['0004', '16/01/2025', '6001326842SN9999999', 1200000, 'Trả thừa'], // error: > 0
+      ['0005', '17/01/2025', '6001326842SN9999999', -500000, 'Thu'], // error: <= 0
+      ['0006', '18/01/2025', 'WRONG_UNIT', 100000, 'Thu'], // error: wrong unit
+    ]);
+
+    const unit = makeBaseUnit();
+    const res = await parseAndReconcileUnitUncFile(buf, TARGET_UNIT, unit.cums.flatMap((c) => c.uncs));
+    expect(res.fileError).toBeUndefined();
+    expect(res.stats).toEqual({ total: 6, newCount: 2, duplicateCount: 1, errorCount: 3 });
+    expect(res.rows[0]?.status).toBe('duplicate');
+    expect(res.rows[1]?.status).toBe('new');
+    expect(res.rows[2]?.status).toBe('new');
+    expect(res.rows[3]?.status).toBe('error');
+    expect(res.rows[4]?.status).toBe('error');
+    expect(res.rows[5]?.status).toBe('error');
+  });
+
+  it('distinguishes DEN_THANG on D03a-TS vs HSD end month on reconciliation board, skips 0 salary, and pairs 2 same-month reductions by ngayPs', async () => {
+    const psTgBuf = await makeBuffer([
+      ['Mã đơn vị', 'Họ tên', 'Mã số BHXH', 'Mức lương cũ', 'Mức lương mới', 'Từ tháng năm', 'Đến tháng năm', 'Ghi chú PS', 'Ngày PS'],
+      // 2 dòng giảm trong tháng 03/2025 cho mã 000001 -> Ngày PS trước (02/03) gán lương 2.340.000 cho đợt trước
+      ['BD0088A', 'A', '000001', 2340000, 0, '03/2025', '03/2025', '202503; GHSố HS 1', '02/03/2025'],
+      ['BD0088A', 'A', '000001', 1800000, 0, '03/2025', '03/2025', '202503; GHSố HS 2', '20/03/2025'],
+      // Mức lương cũ = 0 -> dòng giảm sẽ bị bỏ qua
+      ['BD0088A', 'B', '000002', 0, 0, '04/2025', '04/2025', '202504; GHSố HS 3', '05/04/2025'],
+    ]);
+
+    const dstgBuf = await makeBuffer([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang'],
+      ['BD0088A', '000003', 'C (kịp thời)', 2340000, '202410000001', 'TM', '202410', 6], // HSD hết 202503
+      ['BD0088A', '000004', 'D (chưa kịp thời)', 2340000, '202410000001', 'TM', '202410', 6], // HSD hết 202503
+    ]);
+
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      // Trùng khớp bảng đối chiếu (đã có 2025.1.1 Tăng cấp thẻ = 10 thẻ * 12t * 68445 -> tạo 10 dòng thử)
+      // Thay vào đó test Tăng mới ở đợt 2025.02.000001: TU_THANG=202502, DEN_THANG=202502, SO_THANG=11 -> Đến tháng Bảng đối chiếu = 12/2025
+      ['E', '000005', 2340000, 'BD0088A', 'TM', 35, '202502', '202502', 11, '202502000001', 'T'],
+      // Bổ sung tăng (DEN_THANG 202501 < MA_QT 202502) -> cảnh báo, không thêm
+      ['F', '000006', 2340000, 'BD0088A', 'TM', 35, '202501', '202501', 1, '202502000001', 'T'],
+      // PS tăng lương 0 -> bỏ qua
+      ['G', '000007', 0, 'BD0088A', 'TM', 35, '202502', '202502', 11, '202502000001', 'T'],
+      // Tăng rồi giảm hoàn trả cho 000001: tăng T01/2025 12 tháng (HSD đến 12/2025, NSNN 55%) -> giảm đợt 03/2025 từ 03/2025 (2.340.000) -> hoàn trả 03/2025..12/2025
+      ['A', '000001', 2340000, 'BD0088A', 'TM', 55, '202501', '202501', 12, '202501000005', 'T'],
+      ['A', '000001', 0, 'BD0088A', 'GH', '', '202503', '202503', 10, '202503000001', 'G'],
+      // Giảm không có lịch sử tăng (nhưng có lương cũ 1.800.000 ghép vào đợt 202503000002)
+      ['A', '000001', 0, 'BD0088A', 'GH', '', '202601', '202503', 1, '202503000002', 'G'], // từ 202601 > 202502 + 1 -> giảm chưa kịp thời
+      // Dòng giảm có lương cũ = 0 -> bỏ qua
+      ['B', '000002', 0, 'BD0088A', 'GH', '', '202504', '202504', 9, '202504000001', 'G'],
+      // 000003 (DSTG hết 202503): giảm từ 202504 -> kịp thời (bỏ qua)
+      ['C', '000003', 0, 'BD0088A', 'GH', '', '202504', '202504', 1, '202504000001', 'G'],
+      // Không tìm thấy lịch sử tăng + cần PS_TG? dùng mã 000008 nhưng ghép psTg để không bị 0
+    ]);
+
+    // Bổ sung 000003 vào psTangGiam để không bị skippedZeroSalary
+    const psTgWith3 = await makeBuffer([
+      ['Mã đơn vị', 'Họ tên', 'Mã số BHXH', 'Mức lương cũ', 'Mức lương mới', 'Từ tháng năm', 'Đến tháng năm', 'Ghi chú PS', 'Ngày PS'],
+      ['BD0088A', 'A', '000001', 2340000, 0, '03/2025', '03/2025', '202503; GHSố HS 1', '02/03/2025'],
+      ['BD0088A', 'A', '000001', 1800000, 0, '03/2025', '03/2025', '202503; GHSố HS 2', '20/03/2025'],
+      ['BD0088A', 'B', '000002', 0, 0, '04/2025', '04/2025', '202504; GHSố HS 3', '05/04/2025'],
+      ['BD0088A', 'C', '000003', 2340000, 0, '04/2025', '04/2025', '202504; GHSố HS 4', '05/04/2025'],
+    ]);
+    void psTgBuf;
+
+    const tgRes = await parseUnitPsTangGiamFile(psTgWith3, TARGET_UNIT);
+    const dstgRes = await parseUnitDstgThang12File(dstgBuf, TARGET_UNIT);
+    const d03Res = await parseUnitD03aFiles([{ name: 'D03a_T1_3.xlsx', buffer: d03aBuf }], TARGET_UNIT);
+
+    expect(tgRes.fileError).toBeUndefined();
+    expect(dstgRes.fileError).toBeUndefined();
+    expect(d03Res.fileError).toBeUndefined();
+
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: d03Res.rows,
+      psTangGiamRows: tgRes.rows,
+      dstgThang12Rows: dstgRes.rows,
+      unit: makeBaseUnit(),
+      mucDongs: [MUC_DONG_65, MUC_DONG_45],
+    });
+
+    // Bỏ qua 2 dòng lương 0 (000007 T và 000002 G)
+    expect(analysis.stats.skippedZeroSalary).toBe(2);
+    // 000003 giảm kịp thời (202504 === 202503 + 1)
+    expect(analysis.stats.giamKipThoi).toBe(1);
+    // Cảnh báo bổ sung tăng (000006)
+    expect(analysis.warnings.boSungTang).toHaveLength(1);
+    expect(analysis.warnings.boSungTang[0]?.soBhxh).toBe('000006');
+    // Cảnh báo giảm chưa kịp thời (000001 dòng thứ 2: sau khi hoàn trả từ 03/2025 -> HSD rút xuống 02/2025, giảm 202601 > 202503)
+    expect(analysis.warnings.giamChuaKipThoi).toHaveLength(1);
+    expect(analysis.warnings.giamChuaKipThoi[0]?.mucLuong).toBe(1800000); // Đúng mức lương thứ 2 theo ngày PS muộn hơn
+
+    // Nhóm sẵn sàng đưa vào bảng đối chiếu: 3 nhóm (E tăng 2025.02.1, A tăng 2025.01.5, A giảm hoàn trả 2025.03.1)
+    expect(analysis.groups).toHaveLength(3);
+
+    const incGroup = analysis.groups.find((g) => g.dotPs === 1 && g.thangPs === 2)!;
+    expect(incGroup).toMatchObject({
+      loaiPs: 'Tăng cấp thẻ',
+      mucDongId: MUC_DONG_65.id,
+      soLuong: 1,
+      tuThang: 2,
+      tuNam: 2025,
+      denThang: 12, // Đến tháng Bảng đối chiếu = 2025/02 + 11 - 1 = 2025/12 (khác DEN_THANG D03a 202502)
+      denNam: 2025,
+      status: 'ready',
+    });
+
+    const retGroup = analysis.groups.find((g) => g.loaiPs === 'Giảm hoàn trả')!;
+    expect(retGroup).toMatchObject({
+      namPs: 2025,
+      thangPs: 3,
+      dotPs: 1,
+      mucLuong: 2340000, // Đúng mức lương đầu tiên theo ngày PS sớm hơn
+      tyLeNsnn: 55, // Kế thừa tỷ lệ NSNN từ dòng PS tăng trước đó
+      mucDongId: MUC_DONG_45.id,
+      soLuong: -1, // Tự động âm
+      tuThang: 3,
+      tuNam: 2025,
+      denThang: 12,
+      denNam: 2025,
+      status: 'ready',
+    });
+  });
+});
