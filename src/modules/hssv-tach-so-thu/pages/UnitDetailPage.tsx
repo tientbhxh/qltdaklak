@@ -732,17 +732,105 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     .minus(summary.sauTruHoanTra)
     .toNumber();
 
-  const unexplainedD11Count = summary.d11Reconcile.items.filter((item) => {
-    const needsExplain =
-      item.status === 'only_on_d11' ||
-      item.status === 'only_on_ps' ||
-      item.status === 'mismatch_over_threshold';
-    if (!needsExplain || item.chenhLech === 0) return false;
-    if (!item.nguyenNhan?.trim()) return true;
-    const meta = reasonsByCat.chenh_lech_d11.find((r) => r.label === item.nguyenNhan);
-    if (!meta) return true;
-    return Boolean(meta.requireDetail && !item.thuyetMinh?.trim());
-  }).length;
+  const d11TotalDiff =
+    summary.d11Reconcile.tongThuLaoTinhToan - summary.d11Reconcile.tongThuLaoD11;
+
+  const {
+    unexplainedD11Count,
+    d11ExplainedDiffAmount,
+    d11UnexplainedDiffAmount,
+    d11AutoAdjustedDiffAmount,
+  } = useMemo(() => {
+    let unexplainedCount = 0;
+    let explainedDec = new Decimal(0);
+    let unexplainedDec = new Decimal(0);
+    let autoAdjDec = new Decimal(0);
+
+    for (const item of summary.d11Reconcile.items) {
+      if (item.chenhLech === 0) continue;
+      if (item.status === 'matched_within_tolerance') {
+        autoAdjDec = autoAdjDec.plus(item.chenhLech);
+        continue;
+      }
+      const needsExplain =
+        item.status === 'only_on_d11' ||
+        item.status === 'only_on_ps' ||
+        item.status === 'mismatch_over_threshold';
+      if (!needsExplain) continue;
+
+      const label = item.nguyenNhan?.trim();
+      const meta = label ? reasonsByCat.chenh_lech_d11.find((r) => r.label === label) : undefined;
+      const isExplained =
+        Boolean(label) &&
+        Boolean(meta) &&
+        (!meta?.requireDetail || Boolean(item.thuyetMinh?.trim()));
+
+      if (isExplained) {
+        explainedDec = explainedDec.plus(item.chenhLech);
+      } else {
+        unexplainedCount++;
+        unexplainedDec = unexplainedDec.plus(item.chenhLech);
+      }
+    }
+
+    return {
+      unexplainedD11Count: unexplainedCount,
+      d11ExplainedDiffAmount: explainedDec.toNumber(),
+      d11UnexplainedDiffAmount: unexplainedDec.toNumber(),
+      d11AutoAdjustedDiffAmount: autoAdjDec.toNumber(),
+    };
+  }, [summary.d11Reconcile.items, reasonsByCat.chenh_lech_d11]);
+
+  const uncDiffByReason = useMemo(() => {
+    const groups = new Map<string, { label: string; amountDec: Decimal; count: number; isMissingReason: boolean }>();
+    const addEntry = (label: string, amount: number, isMissingReason = false) => {
+      if (amount === 0) return;
+      const existing = groups.get(label);
+      if (existing) {
+        existing.amountDec = existing.amountDec.plus(amount);
+        existing.count += 1;
+      } else {
+        groups.set(label, {
+          label,
+          amountDec: new Decimal(amount),
+          count: 1,
+          isMissingReason,
+        });
+      }
+    };
+
+    summary.cums.forEach((cumCalc, idx) => {
+      if (cumCalc.chenhLechUnc === 0) return;
+      const rawDot = unit.cums[idx];
+      const reasonLabel = rawDot?.chenhLechReason?.trim() || 'Chưa chọn lý do';
+      addEntry(reasonLabel, cumCalc.chenhLechUnc, !rawDot?.chenhLechReason?.trim());
+    });
+
+    const sumCumChenhLech = sumExact(summary.cums.map((c) => c.chenhLechUnc));
+    const tongOverrideDelta = new Decimal(chenhLechTongUncPs).minus(sumCumChenhLech).toNumber();
+    if (tongOverrideDelta !== 0) {
+      const overrideLabel =
+        unit.overrideTongDetail?.reasonLabel?.trim() ||
+        unit.overrideTongReason?.trim() ||
+        'Điều chỉnh số tổng';
+      addEntry(overrideLabel, tongOverrideDelta, false);
+    }
+
+    return Array.from(groups.values())
+      .map((g) => ({
+        label: g.label,
+        amount: g.amountDec.toNumber(),
+        count: g.count,
+        isMissingReason: g.isMissingReason,
+      }))
+      .sort((a, b) => Number(a.isMissingReason) - Number(b.isMissingReason));
+  }, [
+    summary.cums,
+    unit.cums,
+    chenhLechTongUncPs,
+    unit.overrideTongDetail,
+    unit.overrideTongReason,
+  ]);
 
   const submitBlockers: string[] = [];
   if (selectedThangKt !== 12) {
@@ -1042,14 +1130,25 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 </td>
                 <td
                   className={`border-r border-slate-200 px-2.5 py-1.5 text-center ${
-                    summary.d11Reconcile.tongThuLaoTinhToan - summary.d11Reconcile.tongThuLaoD11 === 0
+                    d11TotalDiff === 0
                       ? 'text-emerald-700'
-                      : 'text-rose-700'
+                      : d11UnexplainedDiffAmount === 0
+                        ? 'text-sky-700'
+                        : 'text-rose-700'
                   }`}
                 >
-                  {formatCurrency(
-                    summary.d11Reconcile.tongThuLaoTinhToan - summary.d11Reconcile.tongThuLaoD11,
-                    sep
+                  <div>{formatCurrency(d11TotalDiff, sep)}</div>
+                  {(d11ExplainedDiffAmount !== 0 || d11UnexplainedDiffAmount !== 0) && (
+                    <div className="mt-0.5 text-[10px] font-medium leading-tight">
+                      <span className="text-sky-700">
+                        Đã TM: {formatCurrency(d11ExplainedDiffAmount, sep)}
+                      </span>
+                      {d11UnexplainedDiffAmount !== 0 && (
+                        <span className="ml-1 text-rose-700">
+                          • Chưa TM: {formatCurrency(d11UnexplainedDiffAmount, sep)}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </td>
                 <td
@@ -1072,39 +1171,64 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
 
         {/* Dòng 3: Tổng hợp đối chiếu Tổng UNC - Tổng phát sinh toàn đơn vị */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2 text-xs shadow-sm ${
-            chenhLechTongUncPs === 0
+          className={`space-y-1.5 rounded-xl border px-4 py-2 text-xs shadow-sm ${
+            chenhLechTongUncPs === 0 && uncDiffByReason.length === 0
               ? 'border-emerald-200 bg-emerald-50/40'
               : 'border-rose-200 bg-rose-50/50'
           }`}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-slate-800">Tổng hợp đối chiếu toàn đơn vị:</span>
-            {summary.hasTongOverride && (
-              <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                Đã cộng điều chỉnh số tổng
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-800">Tổng hợp đối chiếu toàn đơn vị:</span>
+              {summary.hasTongOverride && (
+                <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Đã cộng điều chỉnh số tổng
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="tabular-nums text-slate-700">
+                Tổng tiền UNC:{' '}
+                <strong className="text-slate-900">{formatCurrency(tongTienUncDonVi, sep)}</strong> |{' '}
+                Tổng phát sinh {y1}:{' '}
+                <strong className="text-slate-900">{formatCurrency(tongPsY1, sep)}</strong> |{' '}
+                Tổng phát sinh {y2}:{' '}
+                <strong className="text-slate-900">{formatCurrency(tongPsY2, sep)}</strong>
               </span>
-            )}
+              <span
+                className={`tabular-nums rounded-full px-2.5 py-0.5 font-bold ${
+                  chenhLechTongUncPs === 0
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                Chênh lệch: {formatCurrency(chenhLechTongUncPs, sep)}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="tabular-nums text-slate-700">
-              Tổng tiền UNC:{' '}
-              <strong className="text-slate-900">{formatCurrency(tongTienUncDonVi, sep)}</strong> |{' '}
-              Tổng phát sinh {y1}:{' '}
-              <strong className="text-slate-900">{formatCurrency(tongPsY1, sep)}</strong> |{' '}
-              Tổng phát sinh {y2}:{' '}
-              <strong className="text-slate-900">{formatCurrency(tongPsY2, sep)}</strong>
-            </span>
-            <span
-              className={`tabular-nums rounded-full px-2.5 py-0.5 font-bold ${
-                chenhLechTongUncPs === 0
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-rose-100 text-rose-800'
-              }`}
-            >
-              Chênh lệch: {formatCurrency(chenhLechTongUncPs, sep)}
-            </span>
-          </div>
+
+          {uncDiffByReason.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-rose-200/70 pt-1.5 text-[11px]">
+              <span className="font-semibold text-slate-700">Phân theo lý do chênh lệch:</span>
+              {uncDiffByReason.map((grp) => (
+                <span
+                  key={grp.label}
+                  className={`tabular-nums inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${
+                    grp.isMissingReason
+                      ? 'border-rose-300 bg-rose-100/80 text-rose-900'
+                      : 'border-amber-300 bg-white text-slate-800'
+                  }`}
+                >
+                  <span>
+                    {grp.label} ({grp.count} đợt):
+                  </span>
+                  <span className={grp.isMissingReason ? 'text-rose-900' : 'text-sky-900'}>
+                    {grp.amount > 0 ? `+${formatCurrency(grp.amount, sep)}` : formatCurrency(grp.amount, sep)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2616,27 +2740,66 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
 
             {/* Chi tiết đối chiếu toàn bộ đợt phát sinh D11a-TS */}
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <strong>Tổng thù lao tính toán:</strong>{' '}
-                  <span className="tabular-nums font-semibold text-slate-900">
-                    {formatCurrency(summary.d11Reconcile.tongThuLaoTinhToan, sep)}
-                  </span>{' '}
-                  | <strong>Tổng D11a-TS:</strong>{' '}
-                  <span className="tabular-nums font-semibold text-slate-900">
-                    {formatCurrency(summary.d11Reconcile.tongThuLaoD11, sep)}
-                  </span>{' '}
-                  | <strong>Tổng thù lao chốt:</strong>{' '}
-                  <span className="tabular-nums font-bold text-slate-900">
-                    {formatCurrency(summary.d11Reconcile.tongThuLaoChot, sep)}
-                  </span>
+              <div className="mb-3 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong>Tổng thù lao tính toán:</strong>{' '}
+                    <span className="tabular-nums font-semibold text-slate-900">
+                      {formatCurrency(summary.d11Reconcile.tongThuLaoTinhToan, sep)}
+                    </span>{' '}
+                    | <strong>Tổng D11a-TS:</strong>{' '}
+                    <span className="tabular-nums font-semibold text-slate-900">
+                      {formatCurrency(summary.d11Reconcile.tongThuLaoD11, sep)}
+                    </span>{' '}
+                    | <strong>Tổng thù lao chốt:</strong>{' '}
+                    <span className="tabular-nums font-bold text-slate-900">
+                      {formatCurrency(summary.d11Reconcile.tongThuLaoChot, sep)}
+                    </span>
+                  </div>
+                  <div className="text-slate-600">
+                    Trong ngưỡng làm tròn: <strong>{summary.d11Reconcile.countAutoAdjusted}</strong> • Vượt ngưỡng:{' '}
+                    <strong className={summary.d11Reconcile.countMismatchOverThreshold > 0 ? 'text-rose-700' : 'text-slate-800'}>
+                      {summary.d11Reconcile.countMismatchOverThreshold}
+                    </strong>
+                  </div>
                 </div>
-                <div className="text-slate-600">
-                  Trong ngưỡng làm tròn: <strong>{summary.d11Reconcile.countAutoAdjusted}</strong> • Vượt ngưỡng:{' '}
-                  <strong className={summary.d11Reconcile.countMismatchOverThreshold > 0 ? 'text-rose-700' : 'text-slate-800'}>
-                    {summary.d11Reconcile.countMismatchOverThreshold}
-                  </strong>
-                </div>
+
+                {d11TotalDiff !== 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px]">
+                    <span className="font-semibold text-slate-700">
+                      Chênh lệch (Tính − D11):{' '}
+                      <strong className="tabular-nums text-slate-900">
+                        {formatCurrency(d11TotalDiff, sep)}
+                      </strong>
+                    </span>
+                    <span className="rounded bg-sky-100 px-2 py-0.5 font-semibold text-sky-900">
+                      Đã thuyết minh lý do:{' '}
+                      <strong className="tabular-nums">
+                        {formatCurrency(d11ExplainedDiffAmount, sep)}
+                      </strong>
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 font-semibold ${
+                        d11UnexplainedDiffAmount === 0
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      Chưa thuyết minh:{' '}
+                      <strong className="tabular-nums">
+                        {formatCurrency(d11UnexplainedDiffAmount, sep)}
+                      </strong>
+                    </span>
+                    {d11AutoAdjustedDiffAmount !== 0 && (
+                      <span className="rounded bg-slate-200/80 px-2 py-0.5 font-semibold text-slate-700">
+                        Lệch trong ngưỡng làm tròn:{' '}
+                        <strong className="tabular-nums">
+                          {formatCurrency(d11AutoAdjustedDiffAmount, sep)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Thanh lọc 3 nhóm & tìm kiếm */}
