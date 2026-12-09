@@ -1205,4 +1205,59 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
     });
     expect(selfEdit.ok).toBe(true);
   });
+
+  it('cộng điều chỉnh SL năm trước (Y0 -> Y1) và chia 12 theo số tháng đủ ĐK CSSKBĐ', () => {
+    const baseSlRow = {
+      id: 'sl-1',
+      nguon: 'NAM_TRUOC' as const,
+      thangPs: 12,
+      namPs: 2024,
+      dotPs: 1,
+      loaiPs: 'Tăng cấp thẻ' as const,
+      mucDongId: MUC_65_35.id, // donGiaDt 68.445, donGiaNsTong 36.855
+      soLuong: 10,
+      tuThang: 1,
+      tuNam: 2025,
+      denThang: 12,
+      denNam: 2025,
+    };
+
+    const makeUnit = (csskbdThang: boolean[], adjDt: number, adjNs: number): DonViKyInput => ({
+      ky: KY_2025,
+      maDonVi: 'ADJ_Y0',
+      tenDonVi: 'Đơn vị test điều chỉnh Y0',
+      csskbdThang,
+      tyLeCsskbd: 0.05,
+      csskbdTreEmNoiTinh: 0,
+      csskbdTreEmNgoaiTinh: 0,
+      csskbdKhacNoiTinh: 0,
+      csskbdKhacNgoaiTinh: 0,
+      csskbdDaChi: 0,
+      thuLaoDaChi: 0,
+      thuLaoDieuChinh: 0,
+      trangThai: 'draft',
+      cums: [],
+      slNamTruoc: [baseSlRow],
+      slNamTruocDieuChinhDtY1: adjDt,
+      slNamTruocDieuChinhNsY1: adjNs,
+      d11Records: [],
+      c12Imports: [],
+    });
+
+    const baseSummary = calculateUnitSummary(makeUnit(ALL_12_MONTHS, 0, 0), CTX);
+
+    // Đủ 12/12 tháng -> cộng đủ 100% (-150.000 ĐT + 50.000 NS = -100.000) vào căn cứ trích CSSKBĐ
+    const full12Summary = calculateUnitSummary(makeUnit(ALL_12_MONTHS, -150000, 50000), CTX);
+    expect(full12Summary.slNamTruocDtY1).toBe(baseSummary.slNamTruocDtY1 - 150000);
+    expect(full12Summary.slNamTruocNsY1).toBe(baseSummary.slNamTruocNsY1 + 50000);
+    expect(full12Summary.canCuCsskbdNamTruoc).toBe(baseSummary.canCuCsskbdNamTruoc - 100000);
+
+    // Đủ 6/12 tháng -> cột 1 & 2 vẫn cộng đủ điều chỉnh, còn căn cứ CSSKBĐ cộng (120.000 * 6 / 12 = 60.000)
+    const sixMonths = [true, true, true, true, true, true, false, false, false, false, false, false];
+    const base6Summary = calculateUnitSummary(makeUnit(sixMonths, 0, 0), CTX);
+    const adj6Summary = calculateUnitSummary(makeUnit(sixMonths, 80000, 40000), CTX);
+    expect(adj6Summary.slNamTruocDtY1).toBe(base6Summary.slNamTruocDtY1 + 80000);
+    expect(adj6Summary.slNamTruocNsY1).toBe(base6Summary.slNamTruocNsY1 + 40000);
+    expect(adj6Summary.canCuCsskbdNamTruoc).toBe(base6Summary.canCuCsskbdNamTruoc + 60000);
+  });
 });

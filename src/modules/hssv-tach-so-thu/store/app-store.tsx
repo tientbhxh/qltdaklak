@@ -261,10 +261,20 @@ interface AppStoreContextValue {
   applyStandardDaTrichCsskbd: (byUnit: Map<string, number>) => number;
   applyStandardDaChiThuLao: (byUnit: Map<string, number>) => number;
   updateUnitSlNamTruoc: (maDonVi: string, rows: PhatSinhInput[]) => void;
+  updateUnitSlNamTruocAdjustment: (
+    maDonVi: string,
+    patch: { dtY1: number; nsY1: number; lyDo?: string }
+  ) => void;
   updateUnitD11Records: (maDonVi: string, rows: D11RecordInput[]) => void;
   updateUnitC12Imports: (maDonVi: string, rows: C12ImportInput[]) => void;
   clearImportTabData: (
-    tab: 'sl_nam_truoc' | 'd11' | 'c12' | 'da_trich_csskbd' | 'da_chi_thu_lao',
+    tab:
+      | 'sl_nam_truoc'
+      | 'd11'
+      | 'c12'
+      | 'da_trich_csskbd'
+      | 'da_chi_thu_lao'
+      | 'dieu_chinh_nam_truoc',
     options?: { thangKt?: number }
   ) => void;
   applyStandardUnits: (
@@ -2266,6 +2276,36 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [currentUser, activeKy.id, activeKy.trangThai]
   );
 
+  const updateUnitSlNamTruocAdjustment = useCallback(
+    (maDonVi: string, patch: { dtY1: number; nsY1: number; lyDo?: string }) => {
+      if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
+      const dtY1 = Math.round(patch.dtY1);
+      const nsY1 = Math.round(patch.nsY1);
+      const lyDo = patch.lyDo?.trim() || undefined;
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && d.maDonVi === maDonVi
+            ? {
+                ...d,
+                slNamTruocDieuChinhDtY1: dtY1,
+                slNamTruocDieuChinhNsY1: nsY1,
+                slNamTruocDieuChinhLyDo: dtY1 === 0 && nsY1 === 0 ? undefined : lyDo,
+              }
+            : d
+        ),
+        auditLogs: pushLog(
+          prev,
+          'update',
+          'hssv_sl_nam_truoc_adj',
+          maDonVi,
+          `Điều chỉnh SL năm trước Y0->Y1 (ĐT: ${dtY1}, NS: ${nsY1})${lyDo ? ` - ${lyDo}` : ''}`
+        ),
+      }));
+    },
+    [currentUser, activeKy.id, activeKy.trangThai]
+  );
+
   const updateUnitD11Records = useCallback(
     (maDonVi: string, rows: D11RecordInput[]) => {
       if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
@@ -2296,7 +2336,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const clearImportTabData = useCallback(
     (
-      tab: 'sl_nam_truoc' | 'd11' | 'c12' | 'da_trich_csskbd' | 'da_chi_thu_lao',
+      tab:
+        | 'sl_nam_truoc'
+        | 'd11'
+        | 'c12'
+        | 'da_trich_csskbd'
+        | 'da_chi_thu_lao'
+        | 'dieu_chinh_nam_truoc',
       options?: { thangKt?: number }
     ) => {
       if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return;
@@ -2308,6 +2354,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           : `Xóa toàn bộ số dư C12-TS kỳ báo cáo năm ${activeKy.namHienTai}`,
         da_trich_csskbd: `Xóa toàn bộ số liệu CSSKBĐ đã trích kỳ báo cáo năm ${activeKy.namHienTai}`,
         da_chi_thu_lao: `Xóa toàn bộ số liệu Thù lao đã chi kỳ báo cáo năm ${activeKy.namHienTai}`,
+        dieu_chinh_nam_truoc: `Xóa toàn bộ điều chỉnh SL năm trước kỳ báo cáo năm ${activeKy.namHienTai}`,
       };
       setState((prev) => ({
         ...prev,
@@ -2324,7 +2371,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
             };
           }
           if (tab === 'da_trich_csskbd') return { ...d, csskbdDaChi: 0 };
-          return { ...d, thuLaoDaChi: 0 };
+          if (tab === 'da_chi_thu_lao') return { ...d, thuLaoDaChi: 0 };
+          return {
+            ...d,
+            slNamTruocDieuChinhDtY1: 0,
+            slNamTruocDieuChinhNsY1: 0,
+            slNamTruocDieuChinhLyDo: undefined,
+          };
         }),
         auditLogs: pushLog(prev, 'delete', `hssv_clear_${tab}`, activeKy.maKy, reasonMap[tab]),
       }));
@@ -2558,6 +2611,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     applyStandardDaTrichCsskbd,
     applyStandardDaChiThuLao,
     updateUnitSlNamTruoc,
+    updateUnitSlNamTruocAdjustment,
     updateUnitD11Records,
     updateUnitC12Imports,
     clearImportTabData,

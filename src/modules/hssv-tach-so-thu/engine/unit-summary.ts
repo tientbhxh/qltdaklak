@@ -234,18 +234,21 @@ export function calculateUnitSummary(
   const thuLaoConPhaiChi = thuLaoPhaiChi - unit.thuLaoDaChi;
 
   // CSSKBĐ 5% (Năm trước + Năm nay theo Mẫu 2. Mau CSSKBD.xlsx, làm tròn ROUNDDOWN số tổng)
-  const slNamTruocDtY1 = sumExact(slNamTruocRows.map((r) => r.tienDtY1Only));
-  const slNamTruocNsY1 = roundHalfAwayFromZero(
-    sumExact(
-      slNamTruocRows.map((r) =>
-        new Decimal(r.thangY1)
-          .times(r.mucDong.donGiaNsTong)
-          .times(r.input.soLuong)
-          .toNumber()
-      )
-    ),
-    0
-  );
+  const slNamTruocAdjDtY1 = Math.round(unit.slNamTruocDieuChinhDtY1 ?? 0);
+  const slNamTruocAdjNsY1 = Math.round(unit.slNamTruocDieuChinhNsY1 ?? 0);
+  const slNamTruocDtY1 = sumExact(slNamTruocRows.map((r) => r.tienDtY1Only)) + slNamTruocAdjDtY1;
+  const slNamTruocNsY1 =
+    roundHalfAwayFromZero(
+      sumExact(
+        slNamTruocRows.map((r) =>
+          new Decimal(r.thangY1)
+            .times(r.mucDong.donGiaNsTong)
+            .times(r.input.soLuong)
+            .toNumber()
+        )
+      ),
+      0
+    ) + slNamTruocAdjNsY1;
   const csskbdChuan12Thang = roundDownToZero(
     new Decimal(slNamTruocDtY1)
       .plus(slNamTruocNsY1)
@@ -256,7 +259,15 @@ export function calculateUnitSummary(
   );
 
   const soThangDuDkCsskbd = unit.csskbdThang.filter(Boolean).length;
-  const canCuCsskbdNamTruoc = sumExact(slNamTruocRows.map((r) => r.canCuCsskbdY1));
+  const adjCanCuCsskbdNamTruoc =
+    slNamTruocAdjDtY1 !== 0 || slNamTruocAdjNsY1 !== 0
+      ? roundHalfAwayFromZero(
+          new Decimal(slNamTruocAdjDtY1 + slNamTruocAdjNsY1).times(soThangDuDkCsskbd).div(12),
+          0
+        )
+      : 0;
+  const canCuCsskbdNamTruoc =
+    sumExact(slNamTruocRows.map((r) => r.canCuCsskbdY1)) + adjCanCuCsskbdNamTruoc;
   const rawCsskbdNamNay = sumExact(cums.map((c) => c.effectiveCanCuCsskbdY1));
   const canCuCsskbdNamNay = tongOverrideCalc
     ? new Decimal(rawCsskbdNamNay).plus(tongOverrideCalc.canCuCsskbdY1).toNumber()

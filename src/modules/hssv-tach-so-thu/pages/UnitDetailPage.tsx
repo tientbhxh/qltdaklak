@@ -2388,6 +2388,21 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
             <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-800">
               Số liệu theo Mẫu tổng hợp báo cáo CSSKBĐ (Năm {y1})
             </div>
+            {((unit.slNamTruocDieuChinhDtY1 ?? 0) !== 0 ||
+              (unit.slNamTruocDieuChinhNsY1 ?? 0) !== 0) && (
+              <div className="border-b border-amber-200 bg-amber-50/70 px-4 py-2 text-xs text-amber-900">
+                <strong>Điều chỉnh số liệu năm {y1 - 1} (Admin nhập):</strong> Số thu ĐT{' '}
+                <strong className="tabular-nums">
+                  {formatCurrency(unit.slNamTruocDieuChinhDtY1 ?? 0, sep)}
+                </strong>
+                , NSNN{' '}
+                <strong className="tabular-nums">
+                  {formatCurrency(unit.slNamTruocDieuChinhNsY1 ?? 0, sep)}
+                </strong>
+                {unit.slNamTruocDieuChinhLyDo ? ` — Lý do: ${unit.slNamTruocDieuChinhLyDo}` : ''}{' '}
+                (đã cộng vào cột 1, 2 và nhân tỷ lệ số tháng đủ ĐK / 12 vào cột 7b).
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>

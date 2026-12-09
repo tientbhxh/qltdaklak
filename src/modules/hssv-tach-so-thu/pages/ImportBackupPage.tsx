@@ -40,6 +40,8 @@ type ImportTabKey =
   | 'da_trich_csskbd'
   | 'da_chi_thu_lao';
 
+type PageTabKey = ImportTabKey | 'dieu_chinh_nam_truoc';
+
 type ImportPreviewState =
   | {
       kind: 'sl_nam_truoc';
@@ -163,6 +165,10 @@ function MoneyCellInput({
       onChange={(e) => {
         const nextText = e.target.value;
         setText(nextText);
+        if (nextText.trim() === '') {
+          onChangeValue(0);
+          return;
+        }
         const parsed = parseSmartNumber(nextText);
         if (!Number.isNaN(parsed)) {
           onChangeValue(Math.round(parsed));
@@ -198,6 +204,7 @@ export function ImportBackupPage() {
     applyStandardDaChiThuLao,
     updateUnitManualFields,
     updateUnitSlNamTruoc,
+    updateUnitSlNamTruocAdjustment,
     updateUnitD11Records,
     updateUnitC12Imports,
     clearImportTabData,
@@ -213,13 +220,14 @@ export function ImportBackupPage() {
   const y1 = activeKy.namHienTai;
   const canImportSlNamTruoc = activeKy.slNamTruocMode === 'import';
 
-  const [activeTab, setActiveTab] = useState<ImportTabKey>('sl_nam_truoc');
+  const [activeTab, setActiveTab] = useState<PageTabKey>('sl_nam_truoc');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [search, setSearch] = useState('');
   const [selectedThangKt, setSelectedThangKt] = useState(12);
   const [importPreview, setImportPreview] = useState<ImportPreviewState | null>(null);
   const [d11SaveMode, setD11SaveMode] = useState<'merge' | 'replace_units'>('merge');
+  const [onlyAdjustedUnits, setOnlyAdjustedUnits] = useState(false);
 
   // State sửa dòng riêng cho từng tab (mặc định chỉ đọc, bấm Sửa mới mở chỉnh sửa)
   const [editingSl, setEditingSl] = useState<{
@@ -245,6 +253,12 @@ export function ImportBackupPage() {
     maDonVi: string;
     thuLaoDaChi: number;
   } | null>(null);
+  const [editingSlAdj, setEditingSlAdj] = useState<{
+    maDonVi: string;
+    dtY1: number;
+    nsY1: number;
+    lyDo: string;
+  } | null>(null);
 
   const resetAllEditing = () => {
     setEditingSl(null);
@@ -252,6 +266,7 @@ export function ImportBackupPage() {
     setEditingC12(null);
     setEditingCsskbd(null);
     setEditingThuLao(null);
+    setEditingSlAdj(null);
   };
 
   useEffect(() => {
@@ -442,7 +457,7 @@ export function ImportBackupPage() {
   }, [filteredUnitsKy]);
 
   const tabsMeta: Array<{
-    key: ImportTabKey;
+    key: PageTabKey;
     label: string;
     desc: string;
   }> = [
@@ -471,9 +486,15 @@ export function ImportBackupPage() {
       label: '5. Đã chi Thù lao',
       desc: `Số tiền thù lao đã chi trả cho từng đơn vị trong năm ${y1}.`,
     },
+    {
+      key: 'dieu_chinh_nam_truoc',
+      label: '6. Điều chỉnh SL năm trước',
+      desc: `Điều chỉnh (+/-) Số thu HSSV và NSNN năm ${y1 - 1} thu cho HSD năm ${y1} (chỉ Admin nhập; căn cứ trích CSSKBĐ tính theo tỷ lệ số tháng đủ ĐK / 12).`,
+    },
   ];
 
   const currentTabMeta = tabsMeta.find((t) => t.key === activeTab) ?? tabsMeta[0]!;
+  const isDirectEntryTab = activeTab === 'dieu_chinh_nam_truoc';
   const isCurrentTabImportBlocked = activeTab === 'sl_nam_truoc' && !canImportSlNamTruoc;
   const sourceKy = activeKy.sourceKyId
     ? state.kyBaoCaos.find((k) => k.id === activeKy.sourceKyId)
@@ -568,10 +589,10 @@ export function ImportBackupPage() {
               />
             </div>
 
-            {!isCurrentTabImportBlocked && (
+            {!isDirectEntryTab && !isCurrentTabImportBlocked && (
               <button
                 type="button"
-                onClick={() => void downloadStandardTemplate(activeTab)}
+                onClick={() => void downloadStandardTemplate(activeTab as ImportTabKey)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <Download className="h-3.5 w-3.5" /> Tải file mẫu
@@ -579,6 +600,7 @@ export function ImportBackupPage() {
             )}
 
             {canAdminEditKy &&
+              !isDirectEntryTab &&
               (isCurrentTabImportBlocked ? (
                 <button
                   type="button"
@@ -618,7 +640,7 @@ export function ImportBackupPage() {
                     type="file"
                     accept=".xlsx,.xls"
                     disabled={busy}
-                    onChange={(e) => void handleStandardFile(activeTab, e)}
+                    onChange={(e) => void handleStandardFile(activeTab as ImportTabKey, e)}
                     className="hidden"
                   />
                 </label>
@@ -1397,6 +1419,219 @@ export function ImportBackupPage() {
             </table>
           </div>
         )}
+        {/* TAB 6: ĐIỀU CHỈNH SỐ LIỆU NĂM TRƯỚC (CHỈ ADMIN NHẬP) */}
+        {activeTab === 'dieu_chinh_nam_truoc' && (() => {
+          const adjUnits = onlyAdjustedUnits
+            ? filteredUnitsKy.filter(
+                (u) =>
+                  (u.slNamTruocDieuChinhDtY1 ?? 0) !== 0 ||
+                  (u.slNamTruocDieuChinhNsY1 ?? 0) !== 0
+              )
+            : filteredUnitsKy;
+          const totalAdjUnits = activeDonViKys.filter(
+            (u) =>
+              (u.slNamTruocDieuChinhDtY1 ?? 0) !== 0 ||
+              (u.slNamTruocDieuChinhNsY1 ?? 0) !== 0
+          ).length;
+          const totalAdjDt = activeDonViKys.reduce(
+            (sum, u) => sum + (u.slNamTruocDieuChinhDtY1 ?? 0),
+            0
+          );
+          const totalAdjNs = activeDonViKys.reduce(
+            (sum, u) => sum + (u.slNamTruocDieuChinhNsY1 ?? 0),
+            0
+          );
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-950">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    Đơn vị có điều chỉnh: <strong>{totalAdjUnits}</strong>
+                  </span>
+                  <span>
+                    Tổng ĐC Số thu năm {y1 - 1}:{' '}
+                    <strong className="tabular-nums">{formatCurrency(totalAdjDt, sep)}</strong>
+                  </span>
+                  <span>
+                    Tổng ĐC NSNN năm {y1 - 1}:{' '}
+                    <strong className="tabular-nums">{formatCurrency(totalAdjNs, sep)}</strong>
+                  </span>
+                  <span className="text-[11px] text-sky-800">
+                    (Khi tính CSSKBĐ, khoản điều chỉnh được nhân tỷ lệ số tháng đủ ĐK / 12 và không làm thay đổi số thẻ C12-TS)
+                  </span>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={onlyAdjustedUnits}
+                    onChange={(e) => setOnlyAdjustedUnits(e.target.checked)}
+                  />
+                  <span>Chỉ hiện đơn vị có điều chỉnh</span>
+                </label>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="p-2">STT</th>
+                      <th className="p-2">Mã ĐV cũ</th>
+                      <th className="p-2">Mã ĐV mới</th>
+                      <th className="p-2">Tên đơn vị</th>
+                      <th className="p-2 text-right">ĐC Số thu {y1 - 1} (+/-)</th>
+                      <th className="p-2 text-right">ĐC NSNN {y1 - 1} (+/-)</th>
+                      <th className="p-2 text-right">Tổng ĐC</th>
+                      <th className="p-2">Lý do điều chỉnh</th>
+                      {canAdminEditKy && <th className="p-2 text-right">Thao tác</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adjUnits.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={canAdminEditKy ? 9 : 8}
+                          className="p-6 text-center text-slate-400"
+                        >
+                          Không có đơn vị phù hợp.
+                        </td>
+                      </tr>
+                    ) : (
+                      adjUnits.map((u, idx) => {
+                        const isEditing = editingSlAdj?.maDonVi === u.maDonVi;
+                        const dtVal = u.slNamTruocDieuChinhDtY1 ?? 0;
+                        const nsVal = u.slNamTruocDieuChinhNsY1 ?? 0;
+                        const totalVal = isEditing
+                          ? editingSlAdj.dtY1 + editingSlAdj.nsY1
+                          : dtVal + nsVal;
+                        return (
+                          <tr
+                            key={u.maDonVi}
+                            className={`border-b border-slate-100 hover:bg-slate-50/60 ${
+                              dtVal !== 0 || nsVal !== 0 ? 'bg-amber-50/30' : ''
+                            }`}
+                          >
+                            <td className="p-2 text-slate-500">{idx + 1}</td>
+                            <td className="p-2 font-mono font-bold text-sky-800">{u.maDonVi}</td>
+                            <td className="p-2 font-mono text-teal-700">
+                              {donViMap.get(u.maDonVi)?.maDonViMoi || '—'}
+                            </td>
+                            <td className="p-2 font-medium text-slate-900">{u.tenDonVi}</td>
+                            <td className="tabular-nums p-2 text-right font-semibold text-slate-900">
+                              {isEditing ? (
+                                <MoneyCellInput
+                                  value={editingSlAdj.dtY1}
+                                  separator={sep}
+                                  onChangeValue={(val) =>
+                                    setEditingSlAdj((cur) => (cur ? { ...cur, dtY1: val } : null))
+                                  }
+                                  className="tabular-nums w-32 rounded border border-sky-400 px-2 py-0.5 text-right font-semibold"
+                                />
+                              ) : (
+                                formatCurrency(dtVal, sep)
+                              )}
+                            </td>
+                            <td className="tabular-nums p-2 text-right font-semibold text-slate-900">
+                              {isEditing ? (
+                                <MoneyCellInput
+                                  value={editingSlAdj.nsY1}
+                                  separator={sep}
+                                  onChangeValue={(val) =>
+                                    setEditingSlAdj((cur) => (cur ? { ...cur, nsY1: val } : null))
+                                  }
+                                  className="tabular-nums w-32 rounded border border-sky-400 px-2 py-0.5 text-right font-semibold"
+                                />
+                              ) : (
+                                formatCurrency(nsVal, sep)
+                              )}
+                            </td>
+                            <td className="tabular-nums p-2 text-right font-bold text-sky-900">
+                              {formatCurrency(totalVal, sep)}
+                            </td>
+                            <td className="p-2 text-slate-700">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editingSlAdj.lyDo}
+                                  placeholder="Bắt buộc nhập lý do nếu ĐC ≠ 0"
+                                  onChange={(e) =>
+                                    setEditingSlAdj((cur) =>
+                                      cur ? { ...cur, lyDo: e.target.value } : null
+                                    )
+                                  }
+                                  className="w-56 rounded border border-sky-400 px-2 py-0.5 text-xs"
+                                />
+                              ) : (
+                                u.slNamTruocDieuChinhLyDo || '—'
+                              )}
+                            </td>
+                            {canAdminEditKy && (
+                              <td className="p-2 text-right">
+                                {isEditing ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (
+                                          (editingSlAdj.dtY1 !== 0 || editingSlAdj.nsY1 !== 0) &&
+                                          !editingSlAdj.lyDo.trim()
+                                        ) {
+                                          setStatusMsg({
+                                            ok: false,
+                                            text: `Vui lòng nhập lý do điều chỉnh số liệu năm trước cho đơn vị ${u.maDonVi}.`,
+                                          });
+                                          return;
+                                        }
+                                        updateUnitSlNamTruocAdjustment(u.maDonVi, {
+                                          dtY1: editingSlAdj.dtY1,
+                                          nsY1: editingSlAdj.nsY1,
+                                          lyDo: editingSlAdj.lyDo,
+                                        });
+                                        setEditingSlAdj(null);
+                                        setStatusMsg({
+                                          ok: true,
+                                          text: `Đã lưu điều chỉnh số liệu năm ${y1 - 1} cho đơn vị ${u.maDonVi}.`,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-sky-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-sky-800"
+                                    >
+                                      <Check className="h-3 w-3" /> Lưu
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingSlAdj(null)}
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                    >
+                                      <X className="h-3 w-3" /> Hủy
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingSlAdj({
+                                        maDonVi: u.maDonVi,
+                                        dtY1: dtVal,
+                                        nsY1: nsVal,
+                                        lyDo: u.slNamTruocDieuChinhLyDo ?? '',
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                                  >
+                                    <Pencil className="h-3 w-3" /> Sửa
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Sao lưu & Khôi phục Toàn bộ Dữ liệu (JSON) */}
@@ -1453,6 +1688,219 @@ export function ImportBackupPage() {
             </>
           )}
         </div>
+        {/* TAB 6: ĐIỀU CHỈNH SỐ LIỆU NĂM TRƯỚC (CHỈ ADMIN NHẬP) */}
+        {activeTab === 'dieu_chinh_nam_truoc' && (() => {
+          const adjUnits = onlyAdjustedUnits
+            ? filteredUnitsKy.filter(
+                (u) =>
+                  (u.slNamTruocDieuChinhDtY1 ?? 0) !== 0 ||
+                  (u.slNamTruocDieuChinhNsY1 ?? 0) !== 0
+              )
+            : filteredUnitsKy;
+          const totalAdjUnits = activeDonViKys.filter(
+            (u) =>
+              (u.slNamTruocDieuChinhDtY1 ?? 0) !== 0 ||
+              (u.slNamTruocDieuChinhNsY1 ?? 0) !== 0
+          ).length;
+          const totalAdjDt = activeDonViKys.reduce(
+            (sum, u) => sum + (u.slNamTruocDieuChinhDtY1 ?? 0),
+            0
+          );
+          const totalAdjNs = activeDonViKys.reduce(
+            (sum, u) => sum + (u.slNamTruocDieuChinhNsY1 ?? 0),
+            0
+          );
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-950">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    Đơn vị có điều chỉnh: <strong>{totalAdjUnits}</strong>
+                  </span>
+                  <span>
+                    Tổng ĐC Số thu năm {y1 - 1}:{' '}
+                    <strong className="tabular-nums">{formatCurrency(totalAdjDt, sep)}</strong>
+                  </span>
+                  <span>
+                    Tổng ĐC NSNN năm {y1 - 1}:{' '}
+                    <strong className="tabular-nums">{formatCurrency(totalAdjNs, sep)}</strong>
+                  </span>
+                  <span className="text-[11px] text-sky-800">
+                    (Khi tính CSSKBĐ, khoản điều chỉnh được nhân tỷ lệ số tháng đủ ĐK / 12 và không làm thay đổi số thẻ C12-TS)
+                  </span>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={onlyAdjustedUnits}
+                    onChange={(e) => setOnlyAdjustedUnits(e.target.checked)}
+                  />
+                  <span>Chỉ hiện đơn vị có điều chỉnh</span>
+                </label>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <th className="p-2">STT</th>
+                      <th className="p-2">Mã ĐV cũ</th>
+                      <th className="p-2">Mã ĐV mới</th>
+                      <th className="p-2">Tên đơn vị</th>
+                      <th className="p-2 text-right">ĐC Số thu {y1 - 1} (+/-)</th>
+                      <th className="p-2 text-right">ĐC NSNN {y1 - 1} (+/-)</th>
+                      <th className="p-2 text-right">Tổng ĐC</th>
+                      <th className="p-2">Lý do điều chỉnh</th>
+                      {canAdminEditKy && <th className="p-2 text-right">Thao tác</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adjUnits.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={canAdminEditKy ? 9 : 8}
+                          className="p-6 text-center text-slate-400"
+                        >
+                          Không có đơn vị phù hợp.
+                        </td>
+                      </tr>
+                    ) : (
+                      adjUnits.map((u, idx) => {
+                        const isEditing = editingSlAdj?.maDonVi === u.maDonVi;
+                        const dtVal = u.slNamTruocDieuChinhDtY1 ?? 0;
+                        const nsVal = u.slNamTruocDieuChinhNsY1 ?? 0;
+                        const totalVal = isEditing
+                          ? editingSlAdj.dtY1 + editingSlAdj.nsY1
+                          : dtVal + nsVal;
+                        return (
+                          <tr
+                            key={u.maDonVi}
+                            className={`border-b border-slate-100 hover:bg-slate-50/60 ${
+                              dtVal !== 0 || nsVal !== 0 ? 'bg-amber-50/30' : ''
+                            }`}
+                          >
+                            <td className="p-2 text-slate-500">{idx + 1}</td>
+                            <td className="p-2 font-mono font-bold text-sky-800">{u.maDonVi}</td>
+                            <td className="p-2 font-mono text-teal-700">
+                              {donViMap.get(u.maDonVi)?.maDonViMoi || '—'}
+                            </td>
+                            <td className="p-2 font-medium text-slate-900">{u.tenDonVi}</td>
+                            <td className="tabular-nums p-2 text-right font-semibold text-slate-900">
+                              {isEditing ? (
+                                <MoneyCellInput
+                                  value={editingSlAdj.dtY1}
+                                  separator={sep}
+                                  onChangeValue={(val) =>
+                                    setEditingSlAdj((cur) => (cur ? { ...cur, dtY1: val } : null))
+                                  }
+                                  className="tabular-nums w-32 rounded border border-sky-400 px-2 py-0.5 text-right font-semibold"
+                                />
+                              ) : (
+                                formatCurrency(dtVal, sep)
+                              )}
+                            </td>
+                            <td className="tabular-nums p-2 text-right font-semibold text-slate-900">
+                              {isEditing ? (
+                                <MoneyCellInput
+                                  value={editingSlAdj.nsY1}
+                                  separator={sep}
+                                  onChangeValue={(val) =>
+                                    setEditingSlAdj((cur) => (cur ? { ...cur, nsY1: val } : null))
+                                  }
+                                  className="tabular-nums w-32 rounded border border-sky-400 px-2 py-0.5 text-right font-semibold"
+                                />
+                              ) : (
+                                formatCurrency(nsVal, sep)
+                              )}
+                            </td>
+                            <td className="tabular-nums p-2 text-right font-bold text-sky-900">
+                              {formatCurrency(totalVal, sep)}
+                            </td>
+                            <td className="p-2 text-slate-700">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={editingSlAdj.lyDo}
+                                  placeholder="Bắt buộc nhập lý do nếu ĐC ≠ 0"
+                                  onChange={(e) =>
+                                    setEditingSlAdj((cur) =>
+                                      cur ? { ...cur, lyDo: e.target.value } : null
+                                    )
+                                  }
+                                  className="w-56 rounded border border-sky-400 px-2 py-0.5 text-xs"
+                                />
+                              ) : (
+                                u.slNamTruocDieuChinhLyDo || '—'
+                              )}
+                            </td>
+                            {canAdminEditKy && (
+                              <td className="p-2 text-right">
+                                {isEditing ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (
+                                          (editingSlAdj.dtY1 !== 0 || editingSlAdj.nsY1 !== 0) &&
+                                          !editingSlAdj.lyDo.trim()
+                                        ) {
+                                          setStatusMsg({
+                                            ok: false,
+                                            text: `Vui lòng nhập lý do điều chỉnh số liệu năm trước cho đơn vị ${u.maDonVi}.`,
+                                          });
+                                          return;
+                                        }
+                                        updateUnitSlNamTruocAdjustment(u.maDonVi, {
+                                          dtY1: editingSlAdj.dtY1,
+                                          nsY1: editingSlAdj.nsY1,
+                                          lyDo: editingSlAdj.lyDo,
+                                        });
+                                        setEditingSlAdj(null);
+                                        setStatusMsg({
+                                          ok: true,
+                                          text: `Đã lưu điều chỉnh số liệu năm ${y1 - 1} cho đơn vị ${u.maDonVi}.`,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-sky-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-sky-800"
+                                    >
+                                      <Check className="h-3 w-3" /> Lưu
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingSlAdj(null)}
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                    >
+                                      <X className="h-3 w-3" /> Hủy
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingSlAdj({
+                                        maDonVi: u.maDonVi,
+                                        dtY1: dtVal,
+                                        nsY1: nsVal,
+                                        lyDo: u.slNamTruocDieuChinhLyDo ?? '',
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-50"
+                                  >
+                                    <Pencil className="h-3 w-3" /> Sửa
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {importPreview && (

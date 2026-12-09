@@ -142,6 +142,12 @@ export interface DonViKyInput {
   trangThai: WorkflowStatus;
   cums: CumDoiChieuInput[];
   slNamTruoc: PhatSinhInput[]; // Cùng cấu trúc bảng phát sinh
+  /** Điều chỉnh (+/-) Số thu HSSV năm Y0 thu cho HSD năm Y1 (chỉ Admin nhập khi chốt năm trước bị lệch) */
+  slNamTruocDieuChinhDtY1?: number;
+  /** Điều chỉnh (+/-) NSNN hỗ trợ năm Y0 thu cho HSD năm Y1 */
+  slNamTruocDieuChinhNsY1?: number;
+  /** Lý do điều chỉnh số liệu năm trước (Y0 -> Y1) */
+  slNamTruocDieuChinhLyDo?: string;
   d11Records: D11RecordInput[];
   d11GiaiTrinhPs?: D11GiaiTrinhPsInput[];
   d11ChiTheoD11Keys?: string[];
