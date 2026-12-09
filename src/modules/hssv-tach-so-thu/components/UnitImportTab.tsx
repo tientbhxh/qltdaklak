@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   CheckCircle2,
   Database,
   Download,
@@ -79,6 +80,13 @@ export function UnitImportTab({
   const [cacheReady, setCacheReady] = useState(false);
   const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [overrideRates, setOverrideRates] = useState<Record<string, string>>({});
+  const d03aResultRef = useRef<HTMLElement | null>(null);
+
+  const isThreeSourcesReady = (c: UnitImportCacheData) =>
+    c.psTangGiam.length > 0 && c.dstgThang12.length > 0 && c.d03aRows.length > 0;
+  const hasAllThreeSources = isThreeSourcesReady(cache);
+  const ALL_THREE_READY_SUFFIX =
+    ' Đã đủ 3 mẫu 8–9–10 và hoàn tất rà soát D03a-TS — vui lòng kéo xuống phía dưới để xem kết quả rà soát.';
 
   useEffect(() => {
     let cancelled = false;
@@ -264,7 +272,9 @@ export function UnitImportTab({
       await saveUnitImportCache(kyId, unit.maDonVi, nextCache);
       setStatusMsg({
         ok: true,
-        text: `Đã nạp & lưu tạm ${res.rows.length} dòng Phát sinh tăng/giảm từ "${file.name}".`,
+        text:
+          `Đã nạp & lưu tạm ${res.rows.length} dòng Phát sinh tăng/giảm từ "${file.name}".` +
+          (isThreeSourcesReady(nextCache) ? ALL_THREE_READY_SUFFIX : ''),
       });
     } catch (err) {
       setStatusMsg({ ok: false, text: `Lỗi đọc file PS tăng giảm: ${(err as Error).message}` });
@@ -306,7 +316,9 @@ export function UnitImportTab({
       await saveUnitImportCache(kyId, unit.maDonVi, nextCache);
       setStatusMsg({
         ok: true,
-        text: `Đã nạp & lưu tạm ${res.rows.length} dòng DSTG tháng 12 năm trước từ "${file.name}".`,
+        text:
+          `Đã nạp & lưu tạm ${res.rows.length} dòng DSTG tháng 12 năm trước từ "${file.name}".` +
+          (isThreeSourcesReady(nextCache) ? ALL_THREE_READY_SUFFIX : ''),
       });
     } catch (err) {
       setStatusMsg({ ok: false, text: `Lỗi đọc file DSTG tháng 12: ${(err as Error).message}` });
@@ -353,7 +365,9 @@ export function UnitImportTab({
       await saveUnitImportCache(kyId, unit.maDonVi, nextCache);
       setStatusMsg({
         ok: true,
-        text: `Đã gộp ${res.rows.length} dòng từ ${fileList.length} file D03a-TS (tổng đệm: ${nextCache.d03aRows.length} dòng).`,
+        text:
+          `Đã gộp ${res.rows.length} dòng từ ${fileList.length} file D03a-TS (tổng đệm: ${nextCache.d03aRows.length} dòng).` +
+          (isThreeSourcesReady(nextCache) ? ALL_THREE_READY_SUFFIX : ''),
       });
     } catch (err) {
       setStatusMsg({ ok: false, text: `Lỗi đọc file D03a-TS: ${(err as Error).message}` });
@@ -884,12 +898,42 @@ export function UnitImportTab({
                 )}
               </div>
             )}
+
+            {hasAllThreeSources && d03aAnalysis && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <div>
+                    <div className="font-bold">
+                      Đã import đủ 3 mẫu 8 – 9 – 10 và hoàn tất rà soát dữ liệu D03a-TS.
+                    </div>
+                    <div className="mt-0.5 text-emerald-800">
+                      Phát hiện <strong>{effectiveGroups.length}</strong> nhóm phát sinh (trong đó{' '}
+                      <strong>{readyGroups.length}</strong> nhóm sẵn sàng thêm vào Bảng đối chiếu). Kết quả rà soát &amp; đối chiếu hiển thị ở phần <strong>Bước 2</strong> phía dưới.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    d03aResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  <span>Xem kết quả rà soát ở phía dưới</span>
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </section>
 
           {d03aAnalysis && (
             <>
               {/* Bước 2: Bảng gom nhóm đề xuất đưa vào Bảng đối chiếu */}
-              <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <section
+                ref={d03aResultRef}
+                className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">

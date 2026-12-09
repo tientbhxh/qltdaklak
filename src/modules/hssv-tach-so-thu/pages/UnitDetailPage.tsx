@@ -462,7 +462,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     [state.reasonConfigs]
   );
 
-  const [tab, setTab] = useState<'import' | 'dot' | 'csskbd' | 'd11' | 'c12'>('dot');
+  const [tab, setTab] = useState<'import' | 'dot' | 'csskbd' | 'd11' | 'c12'>('import');
   const [selectedThangKt, setSelectedThangKt] = useState(12);
   const [showSlNamTruocBatch, setShowSlNamTruocBatch] = useState(false);
   const [collapsedDotIds, setCollapsedDotIds] = useState<Record<string, boolean>>({});
