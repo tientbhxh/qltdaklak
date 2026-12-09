@@ -372,4 +372,58 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
       soThang: 12,
     });
   });
+
+  it('allows TYPE=G with SO_THANG=0/blank to classify as giamKipThoi, separates column errors, and details zero-salary skips', async () => {
+    const psTgBuf = await makeBuffer([
+      ['Mã đơn vị', 'Họ tên', 'Mã số BHXH', 'Mức lương cũ', 'Mức lương mới', 'Từ tháng năm', 'Đến tháng năm', 'Ghi chú PS', 'Ngày PS'],
+      ['BD0088A', 'Đủ điều kiện kịp thời', '000101', 2340000, 0, '04/2025', '04/2025', '202504; GHSố HS 1', '02/04/2025'],
+      ['BD0088A', 'Lương cũ 0', '000102', 0, 0, '04/2025', '04/2025', '202504; GHSố HS 2', '02/04/2025'],
+    ]);
+
+    const dstgBuf = await makeBuffer([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang'],
+      ['BD0088A', '000101', 'Đủ điều kiện kịp thời', 2340000, '202410000001', 'TM', '202410', 6], // hết HSD 202503 -> giảm từ 202504 là kịp thời
+    ]);
+
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      // Giảm kịp thời có SO_THANG = 0 và DEN_THANG trống -> không bị chặn ở bước nạp file
+      ['Đủ điều kiện kịp thời', '000101', 0, 'BD0088A', 'GH', '', '202504', '', 0, '202504000001', 'G'],
+      // Dòng tăng có MUC_LUONG = 0 -> đưa vào boQuaLuongKhong
+      ['Tăng lương 0', '000103', 0, 'BD0088A', 'TM', 35, '202502', '202502', 11, '202502000001', 'T'],
+      // Dòng giảm không khớp file 8 -> đưa vào boQuaLuongKhong với lý do chưa tìm thấy dòng khớp
+      ['Giảm thiếu file 8', '000104', 0, 'BD0088A', 'GH', '', '202504', '202504', 0, '202504000001', 'G'],
+      // Dòng giảm có mức lương cũ = 0 trong file 8 -> đưa vào boQuaLuongKhong với lý do lương cũ = 0
+      ['Lương cũ 0', '000102', 0, 'BD0088A', 'GH', '', '202504', '202504', 0, '202504000001', 'G'],
+      // Dòng tăng sai SO_THANG = 0 -> báo lỗi rõ cột SO_THANG
+      ['Tăng sai số tháng', '000105', 2340000, 'BD0088A', 'TM', 35, '202502', '202502', 0, '202502000002', 'T'],
+      // Dòng tăng sai TU_THANG -> báo lỗi rõ cột TU_THANG
+      ['Tăng sai từ tháng', '000106', 2340000, 'BD0088A', 'TM', 35, 'BAD_YM', '202502', 11, '202502000002', 'T'],
+    ]);
+
+    const tgRes = await parseUnitPsTangGiamFile(psTgBuf, TARGET_UNIT);
+    const dstgRes = await parseUnitDstgThang12File(dstgBuf, TARGET_UNIT);
+    const d03Res = await parseUnitD03aFiles([{ name: 'D03a_Test.xlsx', buffer: d03aBuf }], TARGET_UNIT);
+
+    expect(d03Res.fileError).toBeUndefined();
+    expect(d03Res.rows).toHaveLength(4);
+    expect(d03Res.rowErrors).toHaveLength(2);
+    expect(d03Res.rowErrors[0]).toContain('SO_THANG phải > 0 đối với dòng tăng');
+    expect(d03Res.rowErrors[1]).toContain('TU_THANG không hợp lệ');
+
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: d03Res.rows,
+      psTangGiamRows: tgRes.rows,
+      dstgThang12Rows: dstgRes.rows,
+      unit: makeBaseUnit(),
+      mucDongs: [MUC_DONG_65, MUC_DONG_45],
+    });
+
+    expect(analysis.stats.giamKipThoi).toBe(1);
+    expect(analysis.stats.skippedZeroSalary).toBe(3);
+    expect(analysis.warnings.boQuaLuongKhong).toHaveLength(3);
+    expect(analysis.warnings.boQuaLuongKhong[0]?.lyDo).toContain('MUC_LUONG = 0');
+    expect(analysis.warnings.boQuaLuongKhong[1]?.lyDo).toContain('không tìm thấy dòng khớp');
+    expect(analysis.warnings.boQuaLuongKhong[2]?.lyDo).toContain('Mức lương cũ = 0');
+  });
 });

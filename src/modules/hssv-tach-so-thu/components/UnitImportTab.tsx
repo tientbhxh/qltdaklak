@@ -25,6 +25,7 @@ import {
 import {
   analyzeUnitD03aImport,
   exportUnitImportWarningsExcel,
+  exportUnitSourceErrorsExcel,
   formatYmDisplay,
   parseAndReconcileUnitUncFile,
   parseUnitD03aFiles,
@@ -245,7 +246,7 @@ export function UnitImportTab({
         return;
       }
       if (res.rowErrors.length > 0) {
-        setSourceErrors(res.rowErrors.slice(0, 30));
+        setSourceErrors(res.rowErrors);
       }
       if (res.rows.length === 0) {
         setStatusMsg({
@@ -287,7 +288,7 @@ export function UnitImportTab({
         return;
       }
       if (res.rowErrors.length > 0) {
-        setSourceErrors(res.rowErrors.slice(0, 30));
+        setSourceErrors(res.rowErrors);
       }
       if (res.rows.length === 0) {
         setStatusMsg({
@@ -331,7 +332,7 @@ export function UnitImportTab({
         return;
       }
       if (res.rowErrors.length > 0) {
-        setSourceErrors(res.rowErrors.slice(0, 30));
+        setSourceErrors(res.rowErrors);
       }
       if (res.rows.length === 0) {
         setStatusMsg({
@@ -445,8 +446,27 @@ export function UnitImportTab({
           rows: d03aAnalysis.warnings.giamKhongLichSuTang,
           fileName: `${unit.maDonVi}_Canh_bao_Giam_khong_lich_su_tang.xlsx`,
         },
+        {
+          key: 'boQuaLuongKhong',
+          title: '5. Bỏ qua do Mức lương = 0 / chưa ghép được lương cũ',
+          desc: 'Dòng tăng có MUC_LUONG = 0 hoặc dòng giảm chưa khớp được Mức lương cũ trong file 8. PS tăng giảm — không đưa vào Bảng đối chiếu.',
+          rows: d03aAnalysis.warnings.boQuaLuongKhong,
+          fileName: `${unit.maDonVi}_Canh_bao_Bo_qua_luong_0.xlsx`,
+        },
       ]
     : [];
+
+  const sourceErrorSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const err of sourceErrors) {
+      const colonIdx = err.indexOf(': ');
+      const reason = (colonIdx >= 0 ? err.slice(colonIdx + 2) : err)
+        .replace(/\s*\(".*?"\)\.?\s*$/, '')
+        .trim();
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [sourceErrors]);
 
   return (
     <div className="space-y-4">
@@ -836,13 +856,46 @@ export function UnitImportTab({
             </div>
 
             {sourceErrors.length > 0 && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-                <div className="font-bold">Một số dòng bị bỏ qua do không hợp lệ ({sourceErrors.length}+):</div>
-                <ul className="mt-1 list-disc pl-5 text-[11px]">
-                  {sourceErrors.map((err, i) => (
+              <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold">
+                    Dòng lỗi bị bỏ qua ngay khi đọc file ({sourceErrors.length} dòng):
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void exportUnitSourceErrorsExcel(
+                        `${unit.maDonVi}_Danh_sach_dong_loi_nap_file.xlsx`,
+                        sourceErrors
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    <Download className="h-3 w-3" /> Xuất Excel toàn bộ lỗi ({sourceErrors.length})
+                  </button>
+                </div>
+                {sourceErrorSummary.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {sourceErrorSummary.map(([reason, cnt]) => (
+                      <span
+                        key={reason}
+                        className="rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-900"
+                      >
+                        {reason}: <strong>{cnt}</strong>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <ul className="list-disc pl-5 text-[11px]">
+                  {sourceErrors.slice(0, 30).map((err, i) => (
                     <li key={i}>{err}</li>
                   ))}
                 </ul>
+                {sourceErrors.length > 30 && (
+                  <div className="text-[11px] font-semibold text-rose-700">
+                    ... và còn {sourceErrors.length - 30} dòng lỗi khác — bấm Xuất Excel ở trên để xem đầy đủ.
+                  </div>
+                )}
               </div>
             )}
           </section>

@@ -631,11 +631,17 @@ export async function parseUnitDstgThang12File(
       continue;
     }
 
-    const tuYm = parseYearMonthFlexible(readCell(ws.getCell(r, colTuThang)));
-    const soThangNum = parseExcelNumber(readCell(ws.getCell(r, colSoThang)));
+    const rawTuThang = readCell(ws.getCell(r, colTuThang));
+    const rawSoThang = readCell(ws.getCell(r, colSoThang));
+    const tuYm = parseYearMonthFlexible(rawTuThang);
+    const soThangNum = parseExcelNumber(rawSoThang);
     const soThang = soThangNum !== null ? Math.trunc(soThangNum) : 0;
-    if (!tuYm || soThang <= 0) {
-      rowErrors.push(`Dòng ${r}: tuThang hoặc soThang không hợp lệ.`);
+    if (!tuYm) {
+      rowErrors.push(`Dòng ${r}: tuThang không hợp lệ ("${toStr(rawTuThang) || 'trống'}").`);
+      continue;
+    }
+    if (soThang <= 0) {
+      rowErrors.push(`Dòng ${r}: soThang phải > 0 ("${toStr(rawSoThang) || 'trống'}").`);
       continue;
     }
 
@@ -754,13 +760,46 @@ export async function parseUnitD03aFiles(
         continue;
       }
 
-      const tuYm = parseYearMonthFlexible(readCell(ws.getCell(r, colTuThang)));
-      const denYm = parseYearMonthFlexible(readCell(ws.getCell(r, colDenThang)));
-      const soThangNum = parseExcelNumber(readCell(ws.getCell(r, colSoThang)));
-      const soThang = soThangNum !== null ? Math.trunc(soThangNum) : 0;
+      const rawTu = readCell(ws.getCell(r, colTuThang));
+      const rawDen = readCell(ws.getCell(r, colDenThang));
+      const rawSoThang = readCell(ws.getCell(r, colSoThang));
+      const tuYm = parseYearMonthFlexible(rawTu);
+      if (!tuYm) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): TU_THANG không hợp lệ ("${toStr(rawTu) || 'trống'}").`
+        );
+        continue;
+      }
 
-      if (!tuYm || !denYm || soThang <= 0) {
-        allErrors.push(`${file.name} (dòng ${r}): TU_THANG, DEN_THANG hoặc SO_THANG không hợp lệ.`);
+      const rawDenStr = toStr(rawDen);
+      const parsedDenYm = parseYearMonthFlexible(rawDen);
+      if (rawType === 'T' && !parsedDenYm) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): DEN_THANG không hợp lệ ("${rawDenStr || 'trống'}").`
+        );
+        continue;
+      }
+      if (rawType === 'G' && rawDenStr !== '' && !parsedDenYm) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): DEN_THANG không hợp lệ ("${rawDenStr}").`
+        );
+        continue;
+      }
+      const denYm = parsedDenYm ?? tuYm;
+
+      const rawSoThangStr = toStr(rawSoThang);
+      const soThangNum = parseExcelNumber(rawSoThang);
+      const soThang = soThangNum !== null ? Math.trunc(soThangNum) : 0;
+      if (rawType === 'T' && (soThangNum === null || soThang <= 0)) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): SO_THANG phải > 0 đối với dòng tăng ("${rawSoThangStr || 'trống'}").`
+        );
+        continue;
+      }
+      if (rawType === 'G' && rawSoThangStr !== '' && (soThangNum === null || soThang < 0)) {
+        allErrors.push(
+          `${file.name} (dòng ${r}): SO_THANG không hợp lệ ("${rawSoThangStr}").`
+        );
         continue;
       }
 
@@ -846,6 +885,7 @@ export interface D03aAnalysisResult {
     boSungGiam: D03aWarningItem[];
     giamChuaKipThoi: D03aWarningItem[];
     giamKhongLichSuTang: D03aWarningItem[];
+    boQuaLuongKhong: D03aWarningItem[];
   };
   stats: {
     totalD03a: number;
@@ -956,13 +996,19 @@ export function analyzeUnitD03aImport(params: {
     list.push(r);
     gBuckets.set(key, list);
   }
-  const matchedOldSalaryForGRow = new Map<CachedD03aRow, number>();
+  const matchedOldSalaryForGRow = new Map<
+    CachedD03aRow,
+    { matched: boolean; mucLuongCu: number }
+  >();
   for (const [key, gList] of gBuckets.entries()) {
     gList.sort((a, b) => a.maQt.localeCompare(b.maQt) || a.rowNum - b.rowNum);
     const tgList = psTgMap.get(key) ?? [];
     gList.forEach((gRow, idx) => {
       const matched = tgList[idx] ?? (tgList.length === 1 ? tgList[0] : undefined);
-      matchedOldSalaryForGRow.set(gRow, matched?.mucLuongCu ?? 0);
+      matchedOldSalaryForGRow.set(gRow, {
+        matched: Boolean(matched),
+        mucLuongCu: matched?.mucLuongCu ?? 0,
+      });
     });
   }
 
@@ -973,6 +1019,7 @@ export function analyzeUnitD03aImport(params: {
   const boSungGiam: D03aWarningItem[] = [];
   const giamChuaKipThoi: D03aWarningItem[] = [];
   const giamKhongLichSuTang: D03aWarningItem[] = [];
+  const boQuaLuongKhong: D03aWarningItem[] = [];
 
   type TimelineEvent =
     | {
@@ -1018,12 +1065,19 @@ export function analyzeUnitD03aImport(params: {
   const candidates: CandidateIndividual[] = [];
 
   for (const row of d03aRows) {
-    const resolvedSalary =
-      row.type === 'T' ? row.mucLuong : (matchedOldSalaryForGRow.get(row) ?? 0);
+    const gMatch = row.type === 'G' ? matchedOldSalaryForGRow.get(row) : undefined;
+    const resolvedSalary = row.type === 'T' ? row.mucLuong : (gMatch?.mucLuongCu ?? 0);
 
-    // Mục 6: Bỏ qua nếu mức lương bằng 0 hoặc trống
+    // Mục 6: Bỏ qua nếu mức lương bằng 0 hoặc trống (hoặc dòng giảm chưa khớp mức lương cũ ở file 8)
     if (resolvedSalary <= 0) {
       skippedZeroSalary++;
+      const lyDo =
+        row.type === 'T'
+          ? 'Dòng tăng có MUC_LUONG = 0 hoặc trống'
+          : gMatch?.matched
+            ? 'Dòng giảm có Mức lương cũ = 0 trong file 8. PS tăng giảm'
+            : 'Dòng giảm không tìm thấy dòng khớp (Mã BHXH, Tháng PS, Phương án) trong file 8. PS tăng giảm';
+      boQuaLuongKhong.push(makeWarningItem(row, 0, lyDo));
       continue;
     }
 
@@ -1320,6 +1374,7 @@ export function analyzeUnitD03aImport(params: {
       boSungGiam,
       giamChuaKipThoi,
       giamKhongLichSuTang,
+      boQuaLuongKhong,
     },
     stats: {
       totalD03a: d03aRows.length,
@@ -1328,6 +1383,20 @@ export function analyzeUnitD03aImport(params: {
       candidateIndividuals: candidates.length,
     },
   };
+}
+
+export async function exportUnitSourceErrorsExcel(
+  fileName: string,
+  errors: ReadonlyArray<string>
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Dong_Loi_Nap_File');
+  ws.addRow(['STT', 'Chi tiết lỗi khi đọc file']);
+  ws.getRow(1).font = { bold: true };
+  errors.forEach((err, idx) => {
+    ws.addRow([idx + 1, err]);
+  });
+  await downloadWorkbookBuffer(wb, fileName);
 }
 
 // =====================================================================
