@@ -772,13 +772,6 @@ export function UnitImportTab({
                   )}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void downloadUnitImportTemplate('ds_thang12_nam_truoc')}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Download className="h-3 w-3" /> Mẫu
-                  </button>
                   {editable && (
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-800">
                       <Upload className="h-3 w-3" /> Chọn file
@@ -822,13 +815,6 @@ export function UnitImportTab({
                   )}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void downloadUnitImportTemplate('d03a')}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Download className="h-3 w-3" /> Mẫu
-                  </button>
                   {editable && (
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800">
                       <Upload className="h-3 w-3" /> Chọn nhiều file D03a

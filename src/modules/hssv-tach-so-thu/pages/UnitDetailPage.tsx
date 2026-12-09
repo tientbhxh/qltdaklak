@@ -465,6 +465,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
   const [tab, setTab] = useState<'import' | 'dot' | 'csskbd' | 'd11' | 'c12'>('dot');
   const [selectedThangKt, setSelectedThangKt] = useState(12);
   const [showSlNamTruocBatch, setShowSlNamTruocBatch] = useState(false);
+  const [collapsedDotIds, setCollapsedDotIds] = useState<Record<string, boolean>>({});
+  const toggleDotCollapse = (dotId: string) =>
+    setCollapsedDotIds((prev) => ({ ...prev, [dotId]: !prev[dotId] }));
   const [d11Search, setD11Search] = useState('');
   const [d11GroupFilter, setD11GroupFilter] = useState<
     'all' | 'both' | 'only_on_ps' | 'only_on_d11'
@@ -483,6 +486,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     setPsEditError(null);
     setEditingUnc(null);
     setUncEditError(null);
+    setCollapsedDotIds({});
   }, [maDonVi, activeKy.id]);
 
   const c12Live = useMemo(() => {
@@ -1296,6 +1300,28 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                   </button>
                 </>
               )}
+              {unit.cums.length > 0 && (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: Record<string, boolean> = {};
+                      for (const c of unit.cums) next[c.id] = true;
+                      setCollapsedDotIds(next);
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Thu gọn tất cả đợt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedDotIds({})}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Mở rộng tất cả
+                  </button>
+                </div>
+              )}
             </div>
             {summary.hasTongOverride && (
               <span className="rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
@@ -1487,6 +1513,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
               const diffUnc = dotCalc?.chenhLechUnc ?? 0;
               const isMatched = diffUnc === 0;
               const isEditingOverride = editingDotId === dot.id;
+              const isCollapsed = Boolean(collapsedDotIds[dot.id]);
               const theTheoHsdMap = new Map<number, number>();
               for (const r of dotCalc?.rows ?? []) {
                 if (r.tongSoThang <= 0) continue;
@@ -1514,20 +1541,37 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 >
                   {/* Header đợt */}
                   <div
-                    className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 ${
+                    className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 ${
+                      !isCollapsed ? 'border-b ' : ''
+                    }${
                       isMatched
                         ? 'border-emerald-200 bg-emerald-50/40'
                         : 'border-rose-200 bg-rose-50/50'
                     }`}
                   >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded bg-sky-700 px-2 py-0.5 font-bold text-white">
-                        Đợt #{dot.stt}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleDotCollapse(dot.id)}
+                        title={isCollapsed ? `Mở rộng Đợt #${dot.stt}` : `Thu gọn Đợt #${dot.stt}`}
+                        className="inline-flex items-center gap-1 rounded bg-sky-700 px-2 py-0.5 font-bold text-white hover:bg-sky-800"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>Đợt #{dot.stt}</span>
+                      </button>
                       <span className="font-semibold text-slate-800">{hsdStatsText}</span>
                       {dot.isOverride && (
                         <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
                           Đã điều chỉnh số liệu đợt: {dot.overrideReason}
+                        </span>
+                      )}
+                      {isCollapsed && !isMatched && dot.chenhLechReason && (
+                        <span className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                          Lý do: {dot.chenhLechReason}
                         </span>
                       )}
                     </div>
@@ -1550,6 +1594,13 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                       >
                         Chênh lệch: {formatCurrency(diffUnc, sep)}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleDotCollapse(dot.id)}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {isCollapsed ? 'Mở rộng' : 'Thu gọn'}
+                      </button>
                       {editable && (
                         <div className="flex items-center gap-1">
                           <button
@@ -1599,7 +1650,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                     </div>
 
                     {/* Khu vực nhập lý do chênh lệch gọn gàng ngay dưới số liệu chênh lệch */}
-                    {(!isMatched || dot.chenhLechReason) && (
+                    {!isCollapsed && (!isMatched || dot.chenhLechReason) && (
                       <div className="mt-1.5 flex w-full flex-wrap items-center justify-end gap-1.5 border-t border-slate-200/70 pt-1.5 text-[11px]">
                         <span className="font-semibold text-rose-700">Lý do chênh lệch:</span>
                         <select
@@ -1658,6 +1709,8 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                   </div>
 
                   {/* Khung Điều chỉnh số liệu đợt (đầy đủ nút Áp dụng, Xóa điều chỉnh, Hủy) */}
+                  {!isCollapsed && (
+                    <>
                   {isEditingOverride && editable && (
                     <AdjustmentPanel
                       title={`Điều chỉnh bổ sung cho Đợt #${dot.stt}`}
@@ -2443,6 +2496,8 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                         + Thêm dòng phát sinh vào Đợt #{dot.stt}
                       </button>
                     </div>
+                  )}
+                    </>
                   )}
                 </div>
               );
