@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import type { KyBaoCao, MucDongConfig } from '@core/types';
 import type { DonViKyInput } from '../../types';
@@ -326,5 +327,49 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
     expect(psRes.fileError).toBeUndefined();
     expect(psRes.rows).toHaveLength(2);
     expect(psRes.rowErrors).toHaveLength(1);
+  });
+
+  it('supports legacy .xls binary (BIFF8) and HTML-table .xls exported from TST for DSTG month 12', async () => {
+    const wsData = XLSX.utils.aoa_to_sheet([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang'],
+      ['BD0088A', '000010', 'Nguyễn Văn Bình', 2340000, '202410000001', 'TM', '202410', 6],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, wsData, 'Sheet1');
+    const biff8Out = XLSX.write(wb, { type: 'array', bookType: 'biff8' }) as ArrayBuffer | Uint8Array;
+    const biff8Buf =
+      biff8Out instanceof Uint8Array
+        ? biff8Out.buffer.slice(biff8Out.byteOffset, biff8Out.byteOffset + biff8Out.byteLength)
+        : biff8Out;
+
+    const biffRes = await parseUnitDstgThang12File(biff8Buf as ArrayBuffer, TARGET_UNIT);
+    expect(biffRes.fileError).toBeUndefined();
+    expect(biffRes.rowErrors).toHaveLength(0);
+    expect(biffRes.rows).toHaveLength(1);
+    expect(biffRes.rows[0]).toMatchObject({
+      maDonVi: 'BD0088A',
+      soBhxh: '000010',
+      hoTen: 'Nguyễn Văn Bình',
+      mucLuong: 2340000,
+      soThang: 6,
+    });
+
+    const htmlTable = `<html><head><meta charset="utf-8"></head><body><table>
+      <tr><th>maDvi</th><th>soBhxh</th><th>hoTen</th><th>mucLuong</th><th>maQt</th><th>pa</th><th>tuThang</th><th>soThang</th></tr>
+      <tr><td>BD0088A</td><td>000011</td><td>Trần Thị Cúc</td><td>2340000</td><td>202410000002</td><td>TM</td><td>202410</td><td>12</td></tr>
+    </table></body></html>`;
+    const htmlBytes = new TextEncoder().encode(htmlTable);
+    const htmlBuf = htmlBytes.buffer.slice(htmlBytes.byteOffset, htmlBytes.byteOffset + htmlBytes.byteLength);
+
+    const htmlRes = await parseUnitDstgThang12File(htmlBuf, TARGET_UNIT);
+    expect(htmlRes.fileError).toBeUndefined();
+    expect(htmlRes.rowErrors).toHaveLength(0);
+    expect(htmlRes.rows).toHaveLength(1);
+    expect(htmlRes.rows[0]).toMatchObject({
+      maDonVi: 'BD0088A',
+      soBhxh: '000011',
+      hoTen: 'Trần Thị Cúc',
+      soThang: 12,
+    });
   });
 });

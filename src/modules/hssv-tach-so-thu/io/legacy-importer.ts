@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
+import { loadExcelWorkbook } from '@core/io/excel-loader';
 import type { DonVi, KyBaoCao, MucDongConfig, PhanCong, UserProfile } from '@core/types';
 import { computeMucDongUnitPrices } from '../engine/muc-dong';
 import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
@@ -76,8 +77,7 @@ export async function importLegacyWorkbook(
   buffer: ArrayBuffer,
   existingProfiles: ReadonlyArray<UserProfile>
 ): Promise<LegacyImportResult> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
 
   // 1. Đọc DM để lấy năm học Y1, Y2 và danh mục mức đóng
   const dmSheet = wb.getWorksheet('DM');

@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbook } from '@core/io/excel-loader';
 import {
   Decimal,
   parseSmartNumber,
@@ -290,8 +291,7 @@ export async function parseAndReconcileUnitUncFile(
   targetUnit: TargetUnitCodes,
   existingUncs: ReadonlyArray<UncInput>
 ): Promise<UnitUncImportResult> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   if (!ws || ws.rowCount < 1) {
     return {
@@ -474,8 +474,7 @@ export async function parseUnitPsTangGiamFile(
   buffer: ArrayBuffer,
   targetUnit: TargetUnitCodes
 ): Promise<ParseCachedSourceResult<CachedPsTangGiamRow>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   if (!ws || ws.rowCount < 1) {
     return { fileError: 'File Excel trống hoặc không tìm thấy trang tính dữ liệu.', rows: [], rowErrors: [] };
@@ -581,8 +580,7 @@ export async function parseUnitDstgThang12File(
   buffer: ArrayBuffer,
   targetUnit: TargetUnitCodes
 ): Promise<ParseCachedSourceResult<CachedDstgRow>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   if (!ws || ws.rowCount < 1) {
     return { fileError: 'File Excel trống hoặc không tìm thấy trang tính dữ liệu.', rows: [], rowErrors: [] };
@@ -685,8 +683,7 @@ export async function parseUnitD03aFiles(
   const allErrors: string[] = [];
 
   for (const file of files) {
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(file.buffer);
+    const wb = await loadExcelWorkbook(file.buffer);
     const ws = wb.worksheets[0];
     if (!ws || ws.rowCount < 1) {
       return {

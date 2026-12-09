@@ -616,7 +616,7 @@ export function ImportBackupPage() {
                   <Upload className="h-3.5 w-3.5" /> {busy ? 'Đang xử lý...' : 'Import Excel'}
                   <input
                     type="file"
-                    accept=".xlsx"
+                    accept=".xlsx,.xls"
                     disabled={busy}
                     onChange={(e) => void handleStandardFile(activeTab, e)}
                     className="hidden"

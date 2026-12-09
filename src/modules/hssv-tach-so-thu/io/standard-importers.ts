@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbook } from '@core/io/excel-loader';
 import { formatCurrency, parseSmartNumber } from '@core/math/decimal';
 import type { DonVi, MucDongConfig, ThousandSeparator } from '@core/types';
 import type { ImportPreviewRow } from '@core/ui/ImportPreviewModal';
@@ -338,8 +339,7 @@ export async function importStandardSlNamTruocValidated(
   mucDongs: ReadonlyArray<MucDongConfig>,
   separator: ThousandSeparator = '.'
 ): Promise<StandardImportValidationResult<Map<string, PhatSinhInput[]>>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const data = new Map<string, PhatSinhInput[]>();
   if (!ws || ws.rowCount < 1) {
@@ -513,8 +513,7 @@ export async function importStandardD11Validated(
   separator: ThousandSeparator = '.',
   existingUnits?: ReadonlyArray<DonViKyInput>
 ): Promise<StandardImportValidationResult<Map<string, D11RecordInput[]>>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const data = new Map<string, D11RecordInput[]>();
   if (!ws || ws.rowCount < 1) {
@@ -732,8 +731,7 @@ export async function importStandardC12Validated(
   activeNamHienTai?: number,
   separator: ThousandSeparator = '.'
 ): Promise<StandardImportValidationResult<Map<string, C12ImportInput[]>>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const data = new Map<string, C12ImportInput[]>();
   if (!ws || ws.rowCount < 1) {
@@ -895,8 +893,7 @@ async function importSingleAmountValidated(
   headerCheck: (hAmount: string) => boolean,
   fileErrorMsg: string
 ): Promise<StandardImportValidationResult<Map<string, number>>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const data = new Map<string, number>();
   if (!ws || ws.rowCount < 1) {
@@ -1010,8 +1007,7 @@ export async function importStandardSlNamTruoc(
   buffer: ArrayBuffer,
   mucDongs: ReadonlyArray<MucDongConfig>
 ): Promise<Map<string, PhatSinhInput[]>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, PhatSinhInput[]>();
   if (!ws) return map;
@@ -1056,8 +1052,7 @@ export async function importStandardSlNamTruoc(
 export async function importStandardD11(
   buffer: ArrayBuffer
 ): Promise<Map<string, D11RecordInput[]>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, D11RecordInput[]>();
   if (!ws) return map;
@@ -1093,8 +1088,7 @@ export async function importStandardC12(
   buffer: ArrayBuffer,
   overrideThangKt?: number
 ): Promise<Map<string, C12ImportInput[]>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, C12ImportInput[]>();
   if (!ws) return map;
@@ -1120,8 +1114,7 @@ export async function importStandardC12(
 export async function importStandardDaChi(
   buffer: ArrayBuffer
 ): Promise<Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>();
   if (!ws) return map;
@@ -1140,8 +1133,7 @@ export async function importStandardDaChi(
 export async function importStandardDaTrichCsskbd(
   buffer: ArrayBuffer
 ): Promise<Map<string, number>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, number>();
   if (!ws) return map;
@@ -1157,8 +1149,7 @@ export async function importStandardDaTrichCsskbd(
 export async function importStandardDaChiThuLao(
   buffer: ArrayBuffer
 ): Promise<Map<string, number>> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   const map = new Map<string, number>();
   if (!ws) return map;
@@ -1196,8 +1187,7 @@ export async function importStandardUnitsValidated(
   validRows: StandardUnitImportRow[];
   previewRows: ImportPreviewRow[];
 }> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const wb = await loadExcelWorkbook(buffer);
   const ws = wb.worksheets[0];
   if (!ws || ws.rowCount < 1) {
     return {
