@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   ChevronDown,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   Layers,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -52,7 +54,9 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
     activeKy,
     cloudStatus,
     cloudError,
+    sessionExpired,
     syncFromCloud,
+    reauthenticateAndSync,
     setActiveKyId,
     switchTestUser,
     logout,
@@ -68,6 +72,10 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   const [newPwd, setNewPwd] = useState('');
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reauthPwd, setReauthPwd] = useState('');
+  const [reauthBusy, setReauthBusy] = useState(false);
+  const [reauthError, setReauthError] = useState<string | null>(null);
+  const [forceOpenReauth, setForceOpenReauth] = useState(false);
 
   if (!currentUser) return null;
 
@@ -431,7 +439,9 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                   ? 'Cloud: Đã đồng bộ'
                   : cloudStatus === 'syncing'
                     ? 'Cloud: Đang đồng bộ...'
-                    : 'Cloud: Lỗi đồng bộ'}
+                    : sessionExpired
+                      ? 'Cloud: Hết phiên Auth'
+                      : 'Cloud: Lỗi đồng bộ'}
               </button>
             )}
             <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${roleBadge.cls}`}>
@@ -459,8 +469,130 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
           </div>
         </header>
 
+        {cloudStatus === 'error' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+              <span>
+                <strong>Lỗi đồng bộ Cloud:</strong>{' '}
+                {cloudError || 'Không thể kết nối hoặc ghi dữ liệu lên Supabase.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {sessionExpired ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReauthError(null);
+                    setForceOpenReauth(true);
+                  }}
+                  className="rounded-md bg-rose-700 px-3 py-1 font-semibold text-white hover:bg-rose-800"
+                >
+                  Đăng nhập lại ngay
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void syncFromCloud()}
+                  className="rounded-md border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-800 hover:bg-rose-100"
+                >
+                  Thử đồng bộ lại
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 p-4 sm:p-5">{children}</main>
       </div>
+
+      {/* Modal Bắt buộc đăng nhập lại tại chỗ khi hết phiên Auth (không mất dữ liệu đã nhập) */}
+      {(sessionExpired || forceOpenReauth) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-start gap-2.5">
+              <div className="rounded-xl bg-rose-100 p-2 text-rose-700">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Phiên đăng nhập đã hết hạn
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Dữ liệu bạn vừa nhập vẫn đang được giữ an toàn trên máy. Vui lòng nhập lại mật khẩu cho tài khoản{' '}
+                  <strong className="text-slate-900">{currentUser.username}</strong> để hệ thống cấp lại phiên làm việc và đồng bộ tiếp lên Cloud.
+                </p>
+              </div>
+            </div>
+
+            {cloudError && (
+              <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                <strong>Chi tiết:</strong> {cloudError}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setReauthBusy(true);
+                setReauthError(null);
+                const res = await reauthenticateAndSync(reauthPwd);
+                setReauthBusy(false);
+                if (!res.ok) {
+                  setReauthError(res.error ?? 'Đăng nhập lại thất bại.');
+                  return;
+                }
+                setReauthPwd('');
+                setForceOpenReauth(false);
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Mật khẩu tài khoản {currentUser.username}
+                </label>
+                <input
+                  type="password"
+                  autoFocus
+                  value={reauthPwd}
+                  onChange={(e) => setReauthPwd(e.target.value)}
+                  placeholder="Nhập lại mật khẩu..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-600 focus:outline-none"
+                  required
+                />
+              </div>
+
+              {reauthError && (
+                <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {reauthError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={reauthBusy}
+                  onClick={() => {
+                    setForceOpenReauth(false);
+                    void logout();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Thoát hẳn
+                </button>
+                <button
+                  type="submit"
+                  disabled={reauthBusy}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reauthBusy ? 'animate-spin' : ''}`} />
+                  {reauthBusy ? 'Đang xác thực & đồng bộ...' : 'Đăng nhập lại & Đồng bộ ngay'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Đổi Mật Khẩu */}
       {showPwdModal && (

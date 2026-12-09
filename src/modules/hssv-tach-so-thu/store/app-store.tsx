@@ -7,12 +7,15 @@ import {
   deleteCloudUnitDocs,
   extractCloudConfig,
   getCurrentAuthSession,
+  hasActiveSupabaseSession,
+  isAuthSessionError,
   isSupabaseConfigured,
   loadCloudState,
   loadCloudUnitDocsForKys,
   saveCloudConfig,
   signInWithUsername,
   signOutSupabase,
+  supabase,
   upsertCloudUnitDocs,
   type CloudSnapshot,
 } from '@core/db/supabase-client';
@@ -128,7 +131,9 @@ interface AppStoreContextValue {
   ready: boolean;
   cloudStatus: CloudSyncStatus;
   cloudError: string | null;
+  sessionExpired: boolean;
   syncFromCloud: () => Promise<void>;
+  reauthenticateAndSync: (password: string) => Promise<{ ok: boolean; error?: string }>;
   state: PersistedAppState;
   currentUser: UserProfile | null;
   activeKy: KyBaoCao;
@@ -300,6 +305,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     isSupabaseConfigured ? 'syncing' : 'local'
   );
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const sessionExpiredRef = useRef(false);
+  sessionExpiredRef.current = sessionExpired;
+  const intentionalLogoutRef = useRef(false);
   const cloudReadyRef = useRef(false);
   const loadedKyIdsRef = useRef<Set<string>>(new Set());
   const lastConfigSnapRef = useRef<string>('');
@@ -315,6 +324,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       return 'usr_admin';
     }
   });
+  const currentUserIdRef = useRef<string | null>(null);
+  currentUserIdRef.current = currentUserId;
   const currentUsernameRef = useRef<string | null>(null);
   currentUsernameRef.current =
     state.accounts.find((a) => a.profile.id === currentUserId)?.profile.username ?? null;
@@ -360,6 +371,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
           recordCloudSnapshot(fromCloud);
           cloudReadyRef.current = true;
+          setSessionExpired(false);
           setState(fromCloud);
           setCurrentUserId(session.userId);
           void idbSet(IDB_KEY, fromCloud);
@@ -387,11 +399,28 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, [recordCloudSnapshot]);
 
   useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (intentionalLogoutRef.current) return;
+      if ((event === 'SIGNED_OUT' || !session) && currentUserIdRef.current && cloudReadyRef.current) {
+        setSessionExpired(true);
+        setCloudStatus('error');
+        setCloudError(
+          'Phiên đăng nhập đã hết hạn hoặc bị đăng xuất. Dữ liệu vẫn được giữ trên máy — vui lòng đăng nhập lại để tiếp tục đồng bộ lên Cloud.'
+        );
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!ready) return;
     if (isSupabaseConfigured && !currentUserId) return;
     void idbSet(IDB_KEY, state);
 
-    if (!isSupabaseConfigured || !cloudReadyRef.current) return;
+    if (!isSupabaseConfigured || !cloudReadyRef.current || sessionExpired) return;
 
     const timer = window.setTimeout(async () => {
       const actorProfile = state.accounts.find((a) => a.profile.id === currentUserId)?.profile;
@@ -442,6 +471,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const hasSession = await hasActiveSupabaseSession();
+      if (!hasSession) {
+        setSessionExpired(true);
+        setCloudStatus('error');
+        setCloudError(
+          'Phiên đăng nhập Supabase đã hết hạn. Dữ liệu vừa nhập vẫn đang giữ trên máy — hãy đăng nhập lại để đẩy lên Cloud.'
+        );
+        return;
+      }
+
       setCloudStatus('syncing');
       try {
         const actor = currentUsernameRef.current;
@@ -464,15 +503,23 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         setCloudStatus('synced');
         setCloudError(null);
       } catch (err) {
+        const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
+        if (authLost) {
+          setSessionExpired(true);
+          setCloudError(
+            'Phiên đăng nhập đã hết hạn hoặc không còn quyền ghi Cloud (JWT/RLS). Dữ liệu vẫn được giữ trên máy — vui lòng đăng nhập lại để tiếp tục đồng bộ.'
+          );
+        } else {
+          setCloudError(err instanceof Error ? err.message : 'Lỗi đồng bộ Supabase');
+        }
         setCloudStatus('error');
-        setCloudError(err instanceof Error ? err.message : 'Lỗi đồng bộ Supabase');
       }
     }, 600);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [ready, state, currentUserId]);
+  }, [ready, state, currentUserId, sessionExpired]);
 
   const syncFromCloud = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -480,8 +527,24 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!currentUserId) return;
+    if (sessionExpiredRef.current) {
+      setCloudStatus('error');
+      setCloudError(
+        'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trước khi đồng bộ để tránh mất dữ liệu vừa nhập.'
+      );
+      return;
+    }
     setCloudStatus('syncing');
     try {
+      const hasSession = await hasActiveSupabaseSession();
+      if (!hasSession) {
+        setSessionExpired(true);
+        setCloudStatus('error');
+        setCloudError(
+          'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để đồng bộ với Cloud.'
+        );
+        return;
+      }
       const cloud = await loadCloudState(stateRef.current.activeKyId);
       const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
       if (fromCloud) {
@@ -494,10 +557,93 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setCloudStatus('synced');
       setCloudError(null);
     } catch (err) {
+      const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
+      if (authLost) {
+        setSessionExpired(true);
+        setCloudError(
+          'Phiên đăng nhập đã hết hạn hoặc không còn quyền truy cập Cloud. Vui lòng đăng nhập lại.'
+        );
+      } else {
+        setCloudError(err instanceof Error ? err.message : 'Không tải được dữ liệu từ Supabase');
+      }
       setCloudStatus('error');
-      setCloudError(err instanceof Error ? err.message : 'Không tải được dữ liệu từ Supabase');
     }
   }, [currentUserId, recordCloudSnapshot]);
+
+  const reauthenticateAndSync = useCallback(
+    async (password: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isSupabaseConfigured) return { ok: true };
+      const curState = stateRef.current;
+      const actorProfile = curState.accounts.find(
+        (a) => a.profile.id === currentUserIdRef.current
+      )?.profile;
+      if (!actorProfile) {
+        return { ok: false, error: 'Không tìm thấy thông tin tài khoản hiện tại.' };
+      }
+
+      const authRes = await signInWithUsername(actorProfile.username, password);
+      if (!authRes.ok) {
+        return { ok: false, error: authRes.error };
+      }
+
+      setCloudStatus('syncing');
+      try {
+        const isAdminActor = actorProfile.role === 'admin';
+        const assignedUnits =
+          actorProfile.role === 'specialist'
+            ? new Set(
+                curState.phanCongs
+                  .filter((p) => p.chuyenQuanId === actorProfile.id)
+                  .map((p) => p.maDonVi)
+              )
+            : null;
+
+        const nextCfg = serializeConfigForDiff(curState);
+        const nextUnits = buildUnitSnapshotMap(curState.donViKys);
+        const cfgChanged = isAdminActor && nextCfg !== lastConfigSnapRef.current;
+
+        const changedDocs: Array<{ kyId: string; maDonVi: string; payload: DonViKyInput }> = [];
+        for (const d of curState.donViKys) {
+          if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
+          const key = `${d.ky.id}::${d.maDonVi}`;
+          if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
+            changedDocs.push({ kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
+          }
+        }
+
+        const actor = actorProfile.username;
+        if (cfgChanged) {
+          await saveCloudConfig(extractCloudConfig(curState), actor);
+          lastConfigSnapRef.current = nextCfg;
+        }
+        if (changedDocs.length > 0) {
+          await upsertCloudUnitDocs(changedDocs, actor);
+          for (const d of changedDocs) {
+            lastUnitsSnapRef.current.set(`${d.kyId}::${d.maDonVi}`, JSON.stringify(d.payload));
+          }
+        }
+
+        cloudReadyRef.current = true;
+        setSessionExpired(false);
+        setCloudStatus('synced');
+        setCloudError(null);
+        return { ok: true };
+      } catch (err) {
+        const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
+        if (authLost) {
+          setSessionExpired(true);
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Lỗi đồng bộ dữ liệu lên Cloud sau khi đăng nhập lại.';
+        setCloudStatus('error');
+        setCloudError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    []
+  );
 
   const currentUser = useMemo(() => {
     if (!currentUserId) return null;
@@ -637,6 +783,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
           recordCloudSnapshot(fromCloud);
           cloudReadyRef.current = true;
+          setSessionExpired(false);
           setState(fromCloud);
           setCurrentUserId(authRes.userId);
           void idbSet(IDB_KEY, fromCloud);
@@ -668,19 +815,26 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    cloudReadyRef.current = false;
-    loadedKyIdsRef.current.clear();
-    setCurrentUserId(null);
+    intentionalLogoutRef.current = true;
     try {
-      localStorage.removeItem(SESSION_USER_KEY);
-    } catch {
-      // ignore
-    }
-    await clearAllUnitImportCaches();
-    if (isSupabaseConfigured) {
-      await signOutSupabase();
-      await idbDelete(IDB_KEY);
-      setState(createInitialSeedState());
+      cloudReadyRef.current = false;
+      loadedKyIdsRef.current.clear();
+      setSessionExpired(false);
+      setCloudError(null);
+      setCurrentUserId(null);
+      try {
+        localStorage.removeItem(SESSION_USER_KEY);
+      } catch {
+        // ignore
+      }
+      await clearAllUnitImportCaches();
+      if (isSupabaseConfigured) {
+        await signOutSupabase();
+        await idbDelete(IDB_KEY);
+        setState(createInitialSeedState());
+      }
+    } finally {
+      intentionalLogoutRef.current = false;
     }
   }, []);
 
@@ -2551,7 +2705,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     ready,
     cloudStatus,
     cloudError,
+    sessionExpired,
     syncFromCloud,
+    reauthenticateAndSync,
     state,
     currentUser,
     activeKy,

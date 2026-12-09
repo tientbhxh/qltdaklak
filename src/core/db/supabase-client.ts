@@ -94,6 +94,25 @@ export async function getCurrentAuthSession(): Promise<{ userId: string } | null
   return { userId: userData.user.id };
 }
 
+export async function hasActiveSupabaseSession(): Promise<boolean> {
+  if (!supabase) return false;
+  const { data } = await supabase.auth.getSession();
+  return Boolean(data.session);
+}
+
+export function isAuthSessionError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    msg.includes('permission denied') ||
+    msg.includes('row-level security') ||
+    msg.includes('jwt') ||
+    msg.includes('refresh token') ||
+    msg.includes('not authenticated') ||
+    msg.includes('session') ||
+    msg.includes('401')
+  );
+}
+
 export async function signInWithUsername(
   username: string,
   password: string
