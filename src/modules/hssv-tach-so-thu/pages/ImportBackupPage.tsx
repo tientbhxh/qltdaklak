@@ -85,7 +85,7 @@ const PREVIEW_META: Record<
   d11: {
     title: 'Kiểm tra & Xem trước Import — 2. Đối chiếu D11a-TS',
     subtitle:
-      'Đọc trực tiếp file D11a-TS xuất từ TST (Cột O: Phải chi, Cột Y: Thu hồi đổi dấu âm, Cột Z: Mã đợt PS), tổng hợp theo đơn vị & đợt phát sinh và đối chiếu với dữ liệu hiện có',
+      'Hỗ trợ cả file D11a-TS xuất từ TST (Cột O: Phải chi, Cột Y: Thu hồi đổi dấu âm, Cột Z: Mã đợt PS) và mẫu cũ 4 cột (≤ T9/2026); đối chiếu & gộp với dữ liệu hiện có',
     columns: [
       { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
@@ -481,7 +481,7 @@ export function ImportBackupPage() {
     {
       key: 'd11',
       label: '2. Đối chiếu D11a-TS',
-      desc: `Import trực tiếp file D11a-TS xuất ra từ TST năm ${y1} (hỗ trợ chọn nhiều file; tự tổng hợp Phải chi cột O và Thu hồi cột Y đổi dấu âm theo mã đơn vị & mã đợt PS).`,
+      desc: `Import trực tiếp nhiều file D11a-TS xuất từ TST (từ T10/2026 trở đi) hoặc Import bổ sung theo mẫu cũ 4 cột (từ T9/2026 trở về trước); mặc định gộp & cập nhật theo mã đơn vị và mã đợt PS.`,
     },
     {
       key: 'c12',
@@ -601,13 +601,14 @@ export function ImportBackupPage() {
               />
             </div>
 
-            {!isDirectEntryTab && !isCurrentTabImportBlocked && activeTab !== 'd11' && (
+            {!isDirectEntryTab && !isCurrentTabImportBlocked && (
               <button
                 type="button"
                 onClick={() => void downloadStandardTemplate(activeTab as ImportTabKey)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> Tải file mẫu
+                <Download className="h-3.5 w-3.5" />{' '}
+                {activeTab === 'd11' ? 'Tải file mẫu cũ' : 'Tải file mẫu'}
               </button>
             )}
 
@@ -645,18 +646,38 @@ export function ImportBackupPage() {
                 >
                   <RefreshCw className="h-3.5 w-3.5" /> Tải dữ liệu từ báo cáo năm trước
                 </button>
+              ) : activeTab === 'd11' ? (
+                <>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100">
+                    <Upload className="h-3.5 w-3.5" />{' '}
+                    {busy ? 'Đang xử lý...' : 'Import mẫu cũ (≤ T9/2026)'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      disabled={busy}
+                      onChange={(e) => void handleStandardFile('d11', e)}
+                      className="hidden"
+                    />
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800">
+                    <Upload className="h-3.5 w-3.5" />{' '}
+                    {busy ? 'Đang xử lý...' : 'Import D11a-TS từ TST (nhiều file)'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      multiple
+                      disabled={busy}
+                      onChange={(e) => void handleStandardFile('d11', e)}
+                      className="hidden"
+                    />
+                  </label>
+                </>
               ) : (
                 <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800">
-                  <Upload className="h-3.5 w-3.5" />{' '}
-                  {busy
-                    ? 'Đang xử lý...'
-                    : activeTab === 'd11'
-                      ? 'Import file D11a-TS (nhiều file)'
-                      : 'Import Excel'}
+                  <Upload className="h-3.5 w-3.5" /> {busy ? 'Đang xử lý...' : 'Import Excel'}
                   <input
                     type="file"
                     accept=".xlsx,.xls"
-                    multiple={activeTab === 'd11'}
                     disabled={busy}
                     onChange={(e) => void handleStandardFile(activeTab as ImportTabKey, e)}
                     className="hidden"
