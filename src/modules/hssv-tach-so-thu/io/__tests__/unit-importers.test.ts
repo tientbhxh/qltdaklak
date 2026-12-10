@@ -5,6 +5,9 @@ import type { KyBaoCao, MucDongConfig, ThuLaoRuleConfig } from '@core/types';
 import type { DonViKyInput } from '../../types';
 import {
   analyzeUnitD03aImport,
+  BO_SUNG_CUM_NAME,
+  GIAM_HOAN_TRA_CUM_NAME,
+  mergeImportedPhatSinhRowsIntoCums,
   parseAndReconcileUnitUncFile,
   parseUnitD03aFiles,
   parseUnitDstgThang12File,
@@ -610,5 +613,185 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
       thuLaoGocRuleId: 'tl-726-1',
       status: 'ready',
     });
+  });
+
+  it('groups Giảm hoàn trả into 1 batch and allows selecting boSung (DEN_THANG < Tháng PS) into 1 separate batch', async () => {
+    // 1. Test mergeImportedPhatSinhRowsIntoCums chế độ default & bo_sung
+    const step1 = mergeImportedPhatSinhRowsIntoCums({
+      existingCums: [],
+      rows: [
+        {
+          namPs: 2026,
+          thangPs: 2,
+          dotPs: 1,
+          loaiPs: 'Tăng cấp thẻ',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: 10,
+          tuThang: 2,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+        {
+          namPs: 2026,
+          thangPs: 3,
+          dotPs: 2,
+          loaiPs: 'Tăng cấp thẻ',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: 5,
+          tuThang: 3,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+        {
+          namPs: 2026,
+          thangPs: 4,
+          dotPs: 1,
+          loaiPs: 'Giảm hoàn trả',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: -2,
+          tuThang: 4,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+        {
+          namPs: 2026,
+          thangPs: 10,
+          dotPs: 3,
+          loaiPs: 'Giảm hoàn trả',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: -1,
+          tuThang: 10,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+      ],
+      groupMode: 'default',
+      batchStamp: 't1',
+    });
+
+    // 2 đợt Tăng cấp thẻ riêng + 1 đợt Giảm hoàn trả duy nhất
+    expect(step1).toHaveLength(3);
+    const giamCum = step1.find((c) => c.tenCum === GIAM_HOAN_TRA_CUM_NAME);
+    expect(giamCum).toBeDefined();
+    expect(giamCum?.phatSinhs).toHaveLength(2);
+
+    // Import thêm 1 dòng Giảm hoàn trả ở đợt mới -> vẫn gom vào cùng Đợt Giảm hoàn trả
+    const step2 = mergeImportedPhatSinhRowsIntoCums({
+      existingCums: step1,
+      rows: [
+        {
+          namPs: 2026,
+          thangPs: 11,
+          dotPs: 1,
+          loaiPs: 'Giảm hoàn trả',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: -3,
+          tuThang: 11,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+      ],
+      groupMode: 'default',
+      batchStamp: 't2',
+    });
+    expect(step2).toHaveLength(3);
+    expect(step2.find((c) => c.tenCum === GIAM_HOAN_TRA_CUM_NAME)?.phatSinhs).toHaveLength(3);
+
+    // Thêm các dòng Phát sinh bổ sung -> gom vào 1 đợt riêng (BO_SUNG_CUM_NAME)
+    const step3 = mergeImportedPhatSinhRowsIntoCums({
+      existingCums: step2,
+      rows: [
+        {
+          namPs: 2026,
+          thangPs: 5,
+          dotPs: 1,
+          loaiPs: 'Tăng cấp thẻ',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: 1,
+          tuThang: 4,
+          tuNam: 2026,
+          denThang: 12,
+          denNam: 2026,
+        },
+        {
+          namPs: 2026,
+          thangPs: 6,
+          dotPs: 2,
+          loaiPs: 'Giảm hoàn trả',
+          mucDongId: MUC_DONG_65.id,
+          soLuong: -1,
+          tuThang: 4,
+          tuNam: 2026,
+          denThang: 5,
+          denNam: 2026,
+        },
+      ],
+      groupMode: 'bo_sung',
+      batchStamp: 't3',
+    });
+    expect(step3).toHaveLength(4);
+    const boSungCum = step3.find((c) => c.tenCum === BO_SUNG_CUM_NAME);
+    expect(boSungCum).toBeDefined();
+    expect(boSungCum?.phatSinhs).toHaveLength(2);
+
+    // 2. Test analyzeUnitD03aImport điền đủ metadata cho boSungTang & boSungGiam
+    const psTgBuf = await makeBuffer([
+      ['Mã đơn vị', 'Họ tên', 'Mã số BHXH', 'Mức lương cũ', 'Mức lương mới', 'Từ tháng năm', 'Đến tháng năm', 'Ghi chú PS', 'Ngày PS'],
+      ['BD0088A', 'Bổ sung giảm', 'BH_BS_G', 2340000, 0, '03/2026', '04/2026', '202605; GH', '05/05/2026'],
+    ]);
+    const dstgBuf = await makeBuffer([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang', 'tyLeNsnn'],
+      ['BD0088A', 'BH_BS_G', 'Bổ sung giảm', 2340000, '202512000001', 'TM', '202601', 12, 35],
+    ]);
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      // boSungTang: DEN_THANG (202604) < Tháng PS (202605)
+      ['Bổ sung tăng', 'BH_BS_T', 2340000, 'BD0088A', 'TM', 35, '202604', '202604', 9, '202605000001', 'T'],
+      // boSungGiam: DEN_THANG (202604) < Tháng PS (202605), trống TY_LE_NSNN nhưng tra được từ DSTG
+      ['Bổ sung giảm', 'BH_BS_G', 0, 'BD0088A', 'GH', '', '202604', '202604', 2, '202605000002', 'G'],
+    ]);
+
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: (await parseUnitD03aFiles([{ name: 'D03a_BS.xlsx', buffer: d03aBuf }], TARGET_UNIT)).rows,
+      psTangGiamRows: (await parseUnitPsTangGiamFile(psTgBuf, TARGET_UNIT)).rows,
+      dstgThang12Rows: (await parseUnitDstgThang12File(dstgBuf, TARGET_UNIT)).rows,
+      unit: { ...makeBaseUnit(), ky: { ...KY_2025, namHienTai: 2026, namSau: 2027 } },
+      mucDongs: [MUC_DONG_65, MUC_DONG_45],
+    });
+
+    expect(analysis.warnings.boSungTang).toHaveLength(1);
+    expect(analysis.warnings.boSungTang[0]).toMatchObject({
+      namPs: 2026,
+      thangPs: 5,
+      dotPs: 1,
+      loaiPs: 'Tăng cấp thẻ',
+      sign: 1,
+      tuThang: 4,
+      tuNam: 2026,
+      denThang: 12,
+      denNam: 2026,
+      mucDongId: MUC_DONG_65.id,
+    });
+    expect(analysis.warnings.boSungTang[0]?.itemKey).toBeTruthy();
+
+    expect(analysis.warnings.boSungGiam).toHaveLength(1);
+    expect(analysis.warnings.boSungGiam[0]).toMatchObject({
+      namPs: 2026,
+      thangPs: 5,
+      dotPs: 2,
+      loaiPs: 'Giảm hoàn trả',
+      sign: -1,
+      tuThang: 4,
+      tuNam: 2026,
+      denThang: 5,
+      denNam: 2026,
+      mucDongId: MUC_DONG_65.id,
+    });
+    expect(analysis.warnings.boSungGiam[0]?.itemKey).toBeTruthy();
   });
 });

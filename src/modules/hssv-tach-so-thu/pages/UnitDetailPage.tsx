@@ -1314,7 +1314,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
           activeMucDongs={activeMucDongs}
           thuLaoRules={state.thuLaoRules}
           onAppendUncs={(uncs) => appendImportedUncs(maDonVi, uncs)}
-          onAppendPhatSinhs={(rows) => appendImportedPhatSinhRows(maDonVi, rows)}
+          onAppendPhatSinhs={(rows, options) => appendImportedPhatSinhRows(maDonVi, rows, options)}
           onReplaceGiamHoanTraRecoveryRows={(upgrades) =>
             replaceGiamHoanTraRecoveryRows(maDonVi, upgrades)
           }

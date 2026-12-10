@@ -41,6 +41,10 @@ import {
   resolveEffectiveSlNamTruoc,
 } from '../engine/unit-summary';
 import { clearAllUnitImportCaches } from '../io/unit-import-storage';
+import {
+  mergeImportedPhatSinhRowsIntoCums,
+  type ImportedPhatSinhGroupMode,
+} from '../io/unit-importers';
 import type { LegacyImportResult } from '../io/legacy-importer';
 import type {
   C12ImportInput,
@@ -219,7 +223,8 @@ interface AppStoreContextValue {
   appendImportedUncs: (maDonVi: string, uncs: Array<Omit<UncInput, 'id'>>) => number;
   appendImportedPhatSinhRows: (
     maDonVi: string,
-    rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>
+    rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>,
+    options?: { groupMode?: ImportedPhatSinhGroupMode }
   ) => number;
   replaceGiamHoanTraRecoveryRows: (
     maDonVi: string,
@@ -2124,58 +2129,30 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const appendImportedPhatSinhRows = useCallback(
     (
       maDonVi: string,
-      rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>
+      rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>,
+      options?: { groupMode?: ImportedPhatSinhGroupMode }
     ) => {
       if (rows.length === 0) return 0;
-      const batchStamp = Date.now().toString(36);
+      const groupMode = options?.groupMode ?? 'default';
       mutateActiveUnit(
         maDonVi,
-        (u) => {
-          const nextCums: CumDoiChieuInput[] = u.cums.map((c) => ({
-            ...c,
-            phatSinhs: [...c.phatSinhs],
-          }));
-
-          rows.forEach((item, idx) => {
-            // Quy tắc: cùng MA_QT và cùng loại PS thì chung 1 đợt; khác loại PS thì tách 2 đợt riêng
-            let targetCum = nextCums.find((c) =>
-              c.phatSinhs.some(
-                (p) =>
-                  p.namPs === item.namPs &&
-                  p.thangPs === item.thangPs &&
-                  p.dotPs === item.dotPs &&
-                  p.loaiPs === item.loaiPs
-              )
-            );
-            if (!targetCum) {
-              targetCum = {
-                id: `cum_d03_${batchStamp}_${idx}`,
-                stt: nextCums.length + 1,
-                tenCum: `Đợt ${item.namPs}.${String(item.thangPs).padStart(2, '0')}.${item.dotPs} (${item.loaiPs})`,
-                uncs: [],
-                phatSinhs: [],
-              };
-              nextCums.push(targetCum);
-            }
-            targetCum.phatSinhs.push({
-              ...item,
-              id: `ps_d03_${batchStamp}_${idx}`,
-              cumId: targetCum.id,
-              nguon: 'NAM_NAY',
-            });
-          });
-
-          return {
-            ...u,
-            cums: nextCums.map((c, i) => ({ ...c, stt: i + 1 })),
-          };
-        },
+        (u) => ({
+          ...u,
+          cums: mergeImportedPhatSinhRowsIntoCums({
+            existingCums: u.cums,
+            rows,
+            phatSinhTypes: state.phatSinhTypes,
+            groupMode,
+          }),
+        }),
         'import',
-        `Import ${rows.length} dòng phát sinh D03a-TS`
+        groupMode === 'bo_sung'
+          ? `Import ${rows.length} dòng phát sinh bổ sung (DEN_THANG < Tháng PS)`
+          : `Import ${rows.length} dòng phát sinh D03a-TS`
       );
       return rows.length;
     },
-    [mutateActiveUnit]
+    [mutateActiveUnit, state.phatSinhTypes]
   );
 
   const replaceGiamHoanTraRecoveryRows = useCallback(

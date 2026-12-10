@@ -30,6 +30,7 @@ import {
 } from '../io/unit-import-storage';
 import {
   analyzeUnitD03aImport,
+  BO_SUNG_CUM_NAME,
   exportUnitImportWarningsExcel,
   exportUnitSourceErrorsExcel,
   formatYmDisplay,
@@ -40,6 +41,7 @@ import {
   type AnalyzedImportGroup,
   type D03aRecoveryUpgradeItem,
   type D03aWarningItem,
+  type ImportedPhatSinhGroupMode,
   type ReconciledUncRow,
   type UnitUncImportResult,
 } from '../io/unit-importers';
@@ -57,7 +59,10 @@ interface UnitImportTabProps {
   activeMucDongs: ReadonlyArray<MucDongConfig>;
   thuLaoRules: ReadonlyArray<ThuLaoRuleConfig>;
   onAppendUncs: (uncs: Array<Omit<UncInput, 'id'>>) => number;
-  onAppendPhatSinhs: (rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>) => number;
+  onAppendPhatSinhs: (
+    rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>,
+    options?: { groupMode?: ImportedPhatSinhGroupMode }
+  ) => number;
   onReplaceGiamHoanTraRecoveryRows: (
     upgrades: ReadonlyArray<{
       cumId: string;
@@ -97,6 +102,8 @@ export function UnitImportTab({
   const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [overrideRates, setOverrideRates] = useState<Record<string, string>>({});
   const [overrideThuLaoRules, setOverrideThuLaoRules] = useState<Record<string, string>>({});
+  const [selectedBoSungKeys, setSelectedBoSungKeys] = useState<Record<string, boolean>>({});
+  const [overrideBoSungRates, setOverrideBoSungRates] = useState<Record<string, string>>({});
   const d03aResultRef = useRef<HTMLElement | null>(null);
 
   const isThreeSourcesReady = (c: UnitImportCacheData) =>
@@ -113,6 +120,8 @@ export function UnitImportTab({
     setSourceErrors([]);
     setOverrideRates({});
     setOverrideThuLaoRules({});
+    setSelectedBoSungKeys({});
+    setOverrideBoSungRates({});
     void loadUnitImportCache(kyId, unit.maDonVi).then((loaded) => {
       if (!cancelled) {
         setCache(loaded);
@@ -426,6 +435,8 @@ export function UnitImportTab({
           setCache(next);
           setOverrideRates({});
           setOverrideThuLaoRules({});
+          setSelectedBoSungKeys({});
+          setOverrideBoSungRates({});
           setStatusMsg({ ok: true, text: `Đã xóa ${labelMap[source]}.` });
         });
       }
@@ -453,7 +464,89 @@ export function UnitImportTab({
     const count = onAppendPhatSinhs(payload);
     setStatusMsg({
       ok: true,
-      text: `Đã đưa ${count} dòng phát sinh vào tab "Đợt phát sinh - thu tiền" (tự tách đợt theo Mã đợt PS và Loại PS).`,
+      text: `Đã đưa ${count} dòng phát sinh vào tab "Đợt phát sinh - thu tiền" (Tăng cấp thẻ tách theo mã đợt PS; Giảm hoàn trả gom chung vào 1 đợt).`,
+    });
+  };
+
+  const handleAddBoSungRows = (items: ReadonlyArray<D03aWarningItem>) => {
+    if (items.length === 0) return;
+    const missingRate = items.some((w) => {
+      const key = w.itemKey ?? '';
+      const effMucDongId =
+        (key && overrideBoSungRates[key] !== undefined
+          ? overrideBoSungRates[key]
+          : w.mucDongId) ?? '';
+      return !effMucDongId;
+    });
+    if (missingRate) {
+      setStatusMsg({
+        ok: false,
+        text: 'Vui lòng chọn Mức đóng cho tất cả các dòng phát sinh bổ sung đang chọn trước khi thêm.',
+      });
+      return;
+    }
+
+    const grouped = new Map<
+      string,
+      Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>
+    >();
+    const consumedKeys: string[] = [];
+
+    for (const w of items) {
+      if (
+        w.namPs === undefined ||
+        w.thangPs === undefined ||
+        w.dotPs === undefined ||
+        !w.loaiPs ||
+        w.tuThang === undefined ||
+        w.tuNam === undefined ||
+        w.denThang === undefined ||
+        w.denNam === undefined
+      ) {
+        continue;
+      }
+      const key = w.itemKey ?? '';
+      const mucDongId =
+        (key && overrideBoSungRates[key] !== undefined
+          ? overrideBoSungRates[key]
+          : w.mucDongId) ?? '';
+      if (!mucDongId) continue;
+
+      if (key) consumedKeys.push(key);
+      const sign = w.sign ?? (w.loaiPs === 'Giảm hoàn trả' ? -1 : 1);
+      const gk = `${w.namPs}.${w.thangPs}.${w.dotPs}__${w.loaiPs}__${mucDongId}__${w.tuNam}-${w.tuThang}__${w.denNam}-${w.denThang}__${w.thuLaoGocRuleId ?? ''}`;
+      const existing = grouped.get(gk);
+      if (existing) {
+        existing.soLuong += sign;
+      } else {
+        grouped.set(gk, {
+          namPs: w.namPs,
+          thangPs: w.thangPs,
+          dotPs: w.dotPs,
+          loaiPs: w.loaiPs,
+          mucDongId,
+          soLuong: sign,
+          tuThang: w.tuThang,
+          tuNam: w.tuNam,
+          denThang: w.denThang,
+          denNam: w.denNam,
+          ...(w.thuLaoGocRuleId ? { thuLaoGocRuleId: w.thuLaoGocRuleId } : {}),
+          ghiChu: 'Phát sinh bổ sung (DEN_THANG < Tháng PS)',
+        });
+      }
+    }
+
+    const payload = Array.from(grouped.values()).filter((p) => p.soLuong !== 0);
+    if (payload.length === 0) return;
+    const count = onAppendPhatSinhs(payload, { groupMode: 'bo_sung' });
+    setSelectedBoSungKeys((prev) => {
+      const next = { ...prev };
+      for (const k of consumedKeys) delete next[k];
+      return next;
+    });
+    setStatusMsg({
+      ok: true,
+      text: `Đã đưa ${count} dòng (${consumedKeys.length} cá nhân) phát sinh bổ sung vào "${BO_SUNG_CUM_NAME}".`,
     });
   };
 
@@ -506,21 +599,24 @@ export function UnitImportTab({
     desc: string;
     rows: D03aWarningItem[];
     fileName: string;
+    selectable?: boolean;
   }> = d03aAnalysis
     ? [
         {
           key: 'boSungTang',
           title: '1. Phát sinh bổ sung tăng (DEN_THANG < Tháng PS)',
-          desc: 'Không phát sinh đến tháng hiện tại — không thêm vào Bảng đối chiếu.',
+          desc: 'Mặc định không tự động thêm — chuyên quản có thể chọn 1 hoặc nhiều dòng để đưa vào 1 đợt Phát sinh bổ sung riêng.',
           rows: d03aAnalysis.warnings.boSungTang,
           fileName: `${unit.maDonVi}_Canh_bao_PS_bo_sung_tang.xlsx`,
+          selectable: true,
         },
         {
           key: 'boSungGiam',
           title: '2. Phát sinh bổ sung giảm (DEN_THANG < Tháng PS)',
-          desc: 'Không phát sinh đến tháng hiện tại — không thêm vào Bảng đối chiếu.',
+          desc: 'Mặc định không tự động thêm — chuyên quản có thể chọn 1 hoặc nhiều dòng để đưa vào 1 đợt Phát sinh bổ sung riêng.',
           rows: d03aAnalysis.warnings.boSungGiam,
           fileName: `${unit.maDonVi}_Canh_bao_PS_bo_sung_giam.xlsx`,
+          selectable: true,
         },
         {
           key: 'giamChuaKipThoi',
@@ -1269,67 +1365,175 @@ export function UnitImportTab({
 
                   {warningSections
                     .filter((sec) => sec.rows.length > 0)
-                    .map((sec) => (
-                      <div
-                        key={sec.key}
-                        className="overflow-hidden rounded-lg border border-amber-200 bg-amber-50/30"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2 text-xs">
-                          <div>
-                            <span className="font-bold text-amber-950">
-                              {sec.title} ({sec.rows.length} dòng)
-                            </span>
-                            <span className="ml-2 text-amber-800">{sec.desc}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void exportUnitImportWarningsExcel(sec.key, sec.fileName, sec.rows)
-                            }
-                            className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-                          >
-                            <Download className="h-3 w-3" /> Xuất Excel
-                          </button>
-                        </div>
-                        <div className="max-h-56 overflow-auto">
-                          <table className="w-full border-collapse text-left text-[11px]">
-                            <thead>
-                              <tr className="border-b border-amber-200 bg-white/80 text-slate-600">
-                                <th className="p-2">Mã BHXH</th>
-                                <th className="p-2">Họ tên</th>
-                                <th className="p-2">Mã đợt (MA_QT)</th>
-                                <th className="p-2">PA</th>
-                                <th className="p-2 text-right">Mức lương</th>
-                                <th className="p-2">Từ tháng</th>
-                                <th className="p-2">Đến tháng (D03a)</th>
-                                <th className="p-2">HSD trước</th>
-                                <th className="p-2">Chi tiết</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {sec.rows.map((w, idx) => (
-                                <tr
-                                  key={`${w.soBhxh}_${w.maQt}_${w.rowNum}_${idx}`}
-                                  className="border-b border-amber-100 bg-white"
+                    .map((sec) => {
+                      const isSelectable = Boolean(sec.selectable && editable);
+                      const selectableKeys = sec.selectable
+                        ? sec.rows.map((w) => w.itemKey).filter((k): k is string => Boolean(k))
+                        : [];
+                      const selectedInSec = sec.selectable
+                        ? sec.rows.filter((w) => w.itemKey && selectedBoSungKeys[w.itemKey])
+                        : [];
+                      const allSelected =
+                        selectableKeys.length > 0 &&
+                        selectableKeys.every((k) => Boolean(selectedBoSungKeys[k]));
+
+                      return (
+                        <div
+                          key={sec.key}
+                          className="overflow-hidden rounded-lg border border-amber-200 bg-amber-50/30"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2 text-xs">
+                            <div>
+                              <span className="font-bold text-amber-950">
+                                {sec.title} ({sec.rows.length} dòng)
+                              </span>
+                              <span className="ml-2 text-amber-800">{sec.desc}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isSelectable && (
+                                <button
+                                  type="button"
+                                  disabled={selectedInSec.length === 0}
+                                  onClick={() => handleAddBoSungRows(selectedInSec)}
+                                  className="inline-flex items-center gap-1 rounded bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                                 >
-                                  <td className="p-2 font-mono font-semibold">{w.soBhxh}</td>
-                                  <td className="p-2">{w.hoTen}</td>
-                                  <td className="p-2 font-mono">{w.maQt}</td>
-                                  <td className="p-2 font-mono">{w.phuongAn}</td>
-                                  <td className="tabular-nums p-2 text-right">
-                                    {formatCurrency(w.mucLuong, separator)}
-                                  </td>
-                                  <td className="p-2 font-mono">{w.tuThangDisplay}</td>
-                                  <td className="p-2 font-mono">{w.denThangD03aDisplay}</td>
-                                  <td className="p-2 font-mono">{w.hsdEndPrevDisplay ?? '—'}</td>
-                                  <td className="p-2 text-amber-900">{w.lyDo}</td>
+                                  <Plus className="h-3 w-3" /> Thêm vào Bảng đối chiếu (
+                                  {selectedInSec.length})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void exportUnitImportWarningsExcel(sec.key, sec.fileName, sec.rows)
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                              >
+                                <Download className="h-3 w-3" /> Xuất Excel
+                              </button>
+                            </div>
+                          </div>
+                          <div className="max-h-56 overflow-auto">
+                            <table className="w-full border-collapse text-left text-[11px]">
+                              <thead>
+                                <tr className="border-b border-amber-200 bg-white/80 text-slate-600">
+                                  {isSelectable && (
+                                    <th className="w-8 p-2 text-center">
+                                      <input
+                                        type="checkbox"
+                                        checked={allSelected}
+                                        title="Chọn / Bỏ chọn tất cả"
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setSelectedBoSungKeys((prev) => {
+                                            const next = { ...prev };
+                                            for (const k of selectableKeys) {
+                                              if (checked) next[k] = true;
+                                              else delete next[k];
+                                            }
+                                            return next;
+                                          });
+                                        }}
+                                      />
+                                    </th>
+                                  )}
+                                  <th className="p-2">Mã BHXH</th>
+                                  <th className="p-2">Họ tên</th>
+                                  <th className="p-2">Mã đợt (MA_QT)</th>
+                                  <th className="p-2">PA</th>
+                                  <th className="p-2 text-right">Mức lương</th>
+                                  {sec.selectable && <th className="p-2">Mức đóng áp dụng</th>}
+                                  <th className="p-2">Từ tháng</th>
+                                  <th className="p-2">Đến tháng (D03a)</th>
+                                  <th className="p-2">HSD trước</th>
+                                  <th className="p-2">Chi tiết</th>
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                              </thead>
+                              <tbody>
+                                {sec.rows.map((w, idx) => {
+                                  const rowKey = w.itemKey ?? `${w.soBhxh}_${w.maQt}_${w.rowNum}_${idx}`;
+                                  const isChecked = Boolean(w.itemKey && selectedBoSungKeys[w.itemKey]);
+                                  const effMucDongId =
+                                    (w.itemKey && overrideBoSungRates[w.itemKey] !== undefined
+                                      ? overrideBoSungRates[w.itemKey]
+                                      : w.mucDongId) ?? '';
+                                  return (
+                                    <tr
+                                      key={rowKey}
+                                      className={`border-b border-amber-100 ${
+                                        isChecked ? 'bg-sky-50/70' : 'bg-white'
+                                      }`}
+                                    >
+                                      {isSelectable && (
+                                        <td className="p-2 text-center">
+                                          <input
+                                            type="checkbox"
+                                            disabled={!w.itemKey}
+                                            checked={isChecked}
+                                            onChange={(e) => {
+                                              if (!w.itemKey) return;
+                                              const checked = e.target.checked;
+                                              setSelectedBoSungKeys((prev) => {
+                                                const next = { ...prev };
+                                                if (checked) next[w.itemKey!] = true;
+                                                else delete next[w.itemKey!];
+                                                return next;
+                                              });
+                                            }}
+                                          />
+                                        </td>
+                                      )}
+                                      <td className="p-2 font-mono font-semibold">{w.soBhxh}</td>
+                                      <td className="p-2">{w.hoTen}</td>
+                                      <td className="p-2 font-mono">{w.maQt}</td>
+                                      <td className="p-2 font-mono">{w.phuongAn}</td>
+                                      <td className="tabular-nums p-2 text-right">
+                                        {formatCurrency(w.mucLuong, separator)}
+                                      </td>
+                                      {sec.selectable && (
+                                        <td className="p-2">
+                                          {editable ? (
+                                            <select
+                                              value={effMucDongId}
+                                              onChange={(e) => {
+                                                if (!w.itemKey) return;
+                                                const val = e.target.value;
+                                                setOverrideBoSungRates((prev) => ({
+                                                  ...prev,
+                                                  [w.itemKey!]: val,
+                                                }));
+                                              }}
+                                              className={`max-w-[190px] rounded border px-1.5 py-0.5 text-[11px] ${
+                                                !effMucDongId && isChecked
+                                                  ? 'border-rose-400 bg-rose-50 font-semibold text-rose-800'
+                                                  : 'border-slate-300 bg-white'
+                                              }`}
+                                            >
+                                              <option value="">-- Chọn mức đóng --</option>
+                                              <MucDongOptions
+                                                mucDongs={activeMucDongs}
+                                                kyId={kyId}
+                                                y1={y1}
+                                                separator={separator}
+                                              />
+                                            </select>
+                                          ) : (
+                                            <span>{effMucDongId || '—'}</span>
+                                          )}
+                                        </td>
+                                      )}
+                                      <td className="p-2 font-mono">{w.tuThangDisplay}</td>
+                                      <td className="p-2 font-mono">{w.denThangD03aDisplay}</td>
+                                      <td className="p-2 font-mono">{w.hsdEndPrevDisplay ?? '—'}</td>
+                                      <td className="p-2 text-amber-900">{w.lyDo}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                 </section>
               )}
             </>

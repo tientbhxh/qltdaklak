@@ -10,11 +10,15 @@ import {
   intervalLength,
   toMonthIndex,
 } from '@core/math/month-index';
-import type { MucDongConfig, ThuLaoRuleConfig } from '@core/types';
+import type { MucDongConfig, PhatSinhTypeConfig, ThuLaoRuleConfig } from '@core/types';
 import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
-import { isGiamHoanTraDeducted, resolveThuLaoRule } from '../engine/row-calc';
-import type { DonViKyInput, LoaiUnc, PhatSinhInput, UncInput } from '../types';
+import {
+  isGiamHoanTraDeducted,
+  isPhatSinhGiamHoanTra,
+  resolveThuLaoRule,
+} from '../engine/row-calc';
+import type { CumDoiChieuInput, DonViKyInput, LoaiUnc, PhatSinhInput, UncInput } from '../types';
 import { normalizeLoaiUnc, parseSmartDate } from './smart-paste';
 import { downloadWorkbookBuffer } from './standard-importers';
 import type {
@@ -843,6 +847,119 @@ export async function parseUnitD03aFiles(
 // 5. BỘ RÀ SOÁT, CHUẨN HÓA MỨC LƯƠNG GIẢM & PHÂN LOẠI D03a-TS
 // =====================================================================
 
+export const GIAM_HOAN_TRA_CUM_NAME = 'Đợt Giảm hoàn trả';
+export const BO_SUNG_CUM_NAME = 'Đợt Phát sinh bổ sung (DEN_THANG < Tháng PS)';
+
+export type ImportedPhatSinhGroupMode = 'default' | 'bo_sung';
+
+/**
+ * Gom các dòng phát sinh import từ D03a-TS vào danh sách đợt (CumDoiChieuInput):
+ * - groupMode = 'bo_sung': toàn bộ các dòng bổ sung được chọn đưa chung vào 1 đợt riêng (BO_SUNG_CUM_NAME).
+ * - groupMode = 'default':
+ *   + Giảm hoàn trả: gom chung vào 1 đợt (GIAM_HOAN_TRA_CUM_NAME), giữ tương thích đợt cũ nếu cùng mã đợt PS.
+ *   + Tăng cấp thẻ & loại khác: tách theo từng cặp (namPs, thangPs, dotPs, loaiPs).
+ */
+export function mergeImportedPhatSinhRowsIntoCums(params: {
+  existingCums: ReadonlyArray<CumDoiChieuInput>;
+  rows: ReadonlyArray<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>;
+  phatSinhTypes?: ReadonlyArray<PhatSinhTypeConfig>;
+  groupMode?: ImportedPhatSinhGroupMode;
+  batchStamp?: string;
+}): CumDoiChieuInput[] {
+  const { existingCums, rows, phatSinhTypes, groupMode = 'default', batchStamp } = params;
+  if (rows.length === 0) return existingCums.map((c) => ({ ...c, phatSinhs: [...c.phatSinhs] }));
+
+  const stamp =
+    batchStamp ?? `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  const nextCums: CumDoiChieuInput[] = existingCums.map((c) => ({
+    ...c,
+    phatSinhs: [...c.phatSinhs],
+  }));
+
+  if (groupMode === 'bo_sung') {
+    let targetCum = nextCums.find((c) => c.tenCum === BO_SUNG_CUM_NAME);
+    if (!targetCum) {
+      targetCum = {
+        id: `cum_bs_${stamp}`,
+        stt: nextCums.length + 1,
+        tenCum: BO_SUNG_CUM_NAME,
+        uncs: [],
+        phatSinhs: [],
+      };
+      nextCums.push(targetCum);
+    }
+    rows.forEach((item, idx) => {
+      targetCum!.phatSinhs.push({
+        ...item,
+        id: `ps_bs_${stamp}_${idx}`,
+        cumId: targetCum!.id,
+        nguon: 'NAM_NAY',
+      });
+    });
+    return nextCums.map((c, i) => ({ ...c, stt: i + 1 }));
+  }
+
+  rows.forEach((item, idx) => {
+    let targetCum: CumDoiChieuInput | undefined;
+    if (isPhatSinhGiamHoanTra(item.loaiPs, phatSinhTypes)) {
+      targetCum =
+        nextCums.find((c) => c.tenCum === GIAM_HOAN_TRA_CUM_NAME) ??
+        nextCums.find(
+          (c) =>
+            c.tenCum !== BO_SUNG_CUM_NAME &&
+            c.phatSinhs.some(
+              (p) =>
+                p.namPs === item.namPs &&
+                p.thangPs === item.thangPs &&
+                p.dotPs === item.dotPs &&
+                p.loaiPs === item.loaiPs
+            )
+        );
+      if (!targetCum) {
+        targetCum = {
+          id: `cum_ght_${stamp}`,
+          stt: nextCums.length + 1,
+          tenCum: GIAM_HOAN_TRA_CUM_NAME,
+          uncs: [],
+          phatSinhs: [],
+        };
+        nextCums.push(targetCum);
+      }
+    } else {
+      targetCum = nextCums.find(
+        (c) =>
+          c.tenCum !== BO_SUNG_CUM_NAME &&
+          c.tenCum !== GIAM_HOAN_TRA_CUM_NAME &&
+          c.phatSinhs.some(
+            (p) =>
+              p.namPs === item.namPs &&
+              p.thangPs === item.thangPs &&
+              p.dotPs === item.dotPs &&
+              p.loaiPs === item.loaiPs
+          )
+      );
+      if (!targetCum) {
+        targetCum = {
+          id: `cum_d03_${stamp}_${idx}`,
+          stt: nextCums.length + 1,
+          tenCum: `Đợt ${item.namPs}.${String(item.thangPs).padStart(2, '0')}.${item.dotPs} (${item.loaiPs})`,
+          uncs: [],
+          phatSinhs: [],
+        };
+        nextCums.push(targetCum);
+      }
+    }
+    targetCum.phatSinhs.push({
+      ...item,
+      id: `ps_d03_${stamp}_${idx}`,
+      cumId: targetCum.id,
+      nguon: 'NAM_NAY',
+    });
+  });
+
+  return nextCums.map((c, i) => ({ ...c, stt: i + 1 }));
+}
+
 export interface D03aWarningItem {
   soBhxh: string;
   hoTen: string;
@@ -856,6 +973,20 @@ export interface D03aWarningItem {
   sourceFile: string;
   rowNum: number;
   lyDo: string;
+  itemKey?: string;
+  namPs?: number;
+  thangPs?: number;
+  dotPs?: number;
+  loaiPs?: 'Tăng cấp thẻ' | 'Giảm hoàn trả';
+  sign?: 1 | -1;
+  tuThang?: number;
+  tuNam?: number;
+  denThang?: number;
+  denNam?: number;
+  tyLeNsnn?: number | null;
+  donGiaDtCalc?: number | null;
+  mucDongId?: string;
+  thuLaoGocRuleId?: string;
 }
 
 export interface AnalyzedImportGroup {
@@ -1079,7 +1210,20 @@ export function analyzeUnitD03aImport(params: {
     timelineByPerson.set(soBhxh, list);
   };
 
+  const nsnnByBhxh = new Map<string, number>();
+  const latestIncMetaByBhxh = new Map<
+    string,
+    { namPs: number; thangPs: number; soThang: number }
+  >();
   for (const dstg of dstgThang12Rows) {
+    if (dstg.tyLeNsnn !== undefined) {
+      nsnnByBhxh.set(dstg.soBhxh, dstg.tyLeNsnn);
+    }
+    latestIncMetaByBhxh.set(dstg.soBhxh, {
+      namPs: dstg.namPs,
+      thangPs: dstg.thangPs,
+      soThang: dstg.soThang,
+    });
     pushTimeline(dstg.soBhxh, {
       kind: 'INC_DSTG',
       soBhxh: dstg.soBhxh,
@@ -1092,6 +1236,18 @@ export function analyzeUnitD03aImport(params: {
       hsdEndIdx: dstg.hsdEndIdx,
       tyLeNsnn: dstg.tyLeNsnn ?? null,
     });
+  }
+  for (const r of d03aRows) {
+    if (r.type === 'T') {
+      if (r.tyLeNsnn !== null) {
+        nsnnByBhxh.set(r.soBhxh, r.tyLeNsnn);
+      }
+      latestIncMetaByBhxh.set(r.soBhxh, {
+        namPs: r.namPs,
+        thangPs: r.thangPs,
+        soThang: r.soThang,
+      });
+    }
   }
 
   const candidates: CandidateIndividual[] = [];
@@ -1115,19 +1271,9 @@ export function analyzeUnitD03aImport(params: {
 
     const maQtMonthIdx = toMonthIndex(row.namPs, row.thangPs);
     const denThangD03aIdx = toMonthIndex(row.denNamD03a, row.denThangD03a);
+    const baseItemKey = `${row.sourceFile}__${row.rowNum}__${row.soBhxh}__${row.maQt}__${row.type}`;
 
     if (row.type === 'T') {
-      if (denThangD03aIdx < maQtMonthIdx) {
-        boSungTang.push(
-          makeWarningItem(
-            row,
-            resolvedSalary,
-            `DEN_THANG (${formatYmDisplay(row.denNamD03a, row.denThangD03a)}) < Tháng PS (${formatYmDisplay(row.namPs, row.thangPs)})`
-          )
-        );
-        continue;
-      }
-      // Đến tháng tại Bảng đối chiếu = tháng hết HSD tính từ TU_THANG + SO_THANG - 1
       const hsdEndIdx = toMonthIndex(row.tuNam, row.tuThang) + row.soThang - 1;
       const denHsd = fromMonthIndex(hsdEndIdx);
       const tyLeNsnn = row.tyLeNsnn ?? 0;
@@ -1136,6 +1282,30 @@ export function analyzeUnitD03aImport(params: {
         0
       );
       const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, tyLeNsnn, mucDongs, unit.ky.id);
+
+      if (denThangD03aIdx < maQtMonthIdx) {
+        boSungTang.push({
+          ...makeWarningItem(
+            row,
+            resolvedSalary,
+            `DEN_THANG (${formatYmDisplay(row.denNamD03a, row.denThangD03a)}) < Tháng PS (${formatYmDisplay(row.namPs, row.thangPs)})`
+          ),
+          itemKey: baseItemKey,
+          namPs: row.namPs,
+          thangPs: row.thangPs,
+          dotPs: row.dotPs,
+          loaiPs: 'Tăng cấp thẻ',
+          sign: 1,
+          tuThang: row.tuThang,
+          tuNam: row.tuNam,
+          denThang: denHsd.month,
+          denNam: denHsd.year,
+          tyLeNsnn,
+          donGiaDtCalc,
+          mucDongId: md?.id ?? '',
+        });
+        continue;
+      }
 
       candidates.push({
         maQt: row.maQt,
@@ -1162,13 +1332,51 @@ export function analyzeUnitD03aImport(params: {
       });
     } else {
       if (denThangD03aIdx < maQtMonthIdx) {
-        boSungGiam.push(
-          makeWarningItem(
+        const tuIdx = toMonthIndex(row.tuNam, row.tuThang);
+        const endIdx = row.soThang > 0 ? tuIdx + row.soThang - 1 : Math.max(tuIdx, denThangD03aIdx);
+        const denHsd = fromMonthIndex(endIdx);
+        const effectiveNsnn =
+          row.tyLeNsnn !== null ? row.tyLeNsnn : (nsnnByBhxh.get(row.soBhxh) ?? null);
+        const donGiaDtCalc =
+          effectiveNsnn !== null
+            ? roundHalfAwayFromZero(
+                new Decimal(resolvedSalary).times(0.045).times((100 - effectiveNsnn) / 100),
+                0
+              )
+            : null;
+        const md = matchMucDongByPriceAndNsnn(donGiaDtCalc, effectiveNsnn, mucDongs, unit.ky.id);
+
+        let thuLaoGocRuleId: string | undefined;
+        const ymGiam = `${row.namPs}-${String(row.thangPs).padStart(2, '0')}`;
+        if (thuLaoRules.length > 0 && isGiamHoanTraDeducted(thuLaoRules, ymGiam)) {
+          const incMeta = latestIncMetaByBhxh.get(row.soBhxh);
+          if (incMeta) {
+            const ymGoc = `${incMeta.namPs}-${String(incMeta.thangPs).padStart(2, '0')}`;
+            thuLaoGocRuleId = resolveThuLaoRule(thuLaoRules, ymGoc, incMeta.soThang)?.id;
+          }
+        }
+
+        boSungGiam.push({
+          ...makeWarningItem(
             row,
             resolvedSalary,
             `DEN_THANG (${formatYmDisplay(row.denNamD03a, row.denThangD03a)}) < Tháng PS (${formatYmDisplay(row.namPs, row.thangPs)})`
-          )
-        );
+          ),
+          itemKey: baseItemKey,
+          namPs: row.namPs,
+          thangPs: row.thangPs,
+          dotPs: row.dotPs,
+          loaiPs: 'Giảm hoàn trả',
+          sign: -1,
+          tuThang: row.tuThang,
+          tuNam: row.tuNam,
+          denThang: denHsd.month,
+          denNam: denHsd.year,
+          tyLeNsnn: effectiveNsnn,
+          donGiaDtCalc,
+          mucDongId: md?.id ?? '',
+          thuLaoGocRuleId,
+        });
         continue;
       }
       pushTimeline(row.soBhxh, {
