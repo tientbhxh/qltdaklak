@@ -21,6 +21,7 @@ import { Decimal, formatCurrency, parseSmartNumber, roundDownToZero, sumExact } 
 import type { MucDongConfig, ReasonItemConfig, ThousandSeparator } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
 import { MucDongOptions } from '../components/MucDongOptions';
+import { UncPickerModal, type UncPickerSelectionItem } from '../components/UncPickerModal';
 import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
 import { calculateAdjustment } from '../engine/cum-calc';
@@ -416,6 +417,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     deleteCum,
     moveCum,
     moveUncToCum,
+    moveUncsToCum,
     movePhatSinhToCum,
     appendImportedUncs,
     appendImportedPhatSinhRows,
@@ -480,12 +482,14 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
   const [psEditError, setPsEditError] = useState<string | null>(null);
   const [editingUnc, setEditingUnc] = useState<EditingUncDraft | null>(null);
   const [uncEditError, setUncEditError] = useState<string | null>(null);
+  const [uncPickerDotId, setUncPickerDotId] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingPs(null);
     setPsEditError(null);
     setEditingUnc(null);
     setUncEditError(null);
+    setUncPickerDotId(null);
     setCollapsedDotIds({});
   }, [maDonVi, activeKy.id]);
 
@@ -523,6 +527,8 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
       </div>
     );
   }
+
+  const totalUncCount = unit.cums.reduce((acc, c) => acc + c.uncs.length, 0);
 
   const handleCreateNewDot = () => {
     const newDot: CumDoiChieuInput = {
@@ -1778,26 +1784,44 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                     <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase text-slate-500">
                       <span>Chứng từ UNC ({dot.uncs.length})</span>
                       {editable && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newUnc: UncInput = {
-                              id: `unc_${Date.now().toString(36)}`,
-                              soUnc: '',
-                              soTienUnc: 0,
-                              ngayUnc: `${y1}-01-15`,
-                              loaiUnc: 'Thu',
-                            };
-                            upsertCum(maDonVi, {
-                              ...dot,
-                              uncs: [...dot.uncs, newUnc],
-                            });
-                            startEditUnc(dot.id, newUnc);
-                          }}
-                          className="text-sky-700 hover:underline"
-                        >
-                          + Thêm UNC
-                        </button>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            disabled={totalUncCount - dot.uncs.length <= 0}
+                            title={
+                              totalUncCount - dot.uncs.length > 0
+                                ? 'Chọn chứng từ UNC đang ở các đợt khác để chuyển vào đợt này'
+                                : 'Không có chứng từ UNC nào ở các đợt khác'
+                            }
+                            onClick={() => setUncPickerDotId(dot.id)}
+                            className="text-teal-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
+                          >
+                            + Chọn UNC từ đợt khác
+                            {totalUncCount - dot.uncs.length > 0
+                              ? ` (${totalUncCount - dot.uncs.length})`
+                              : ''}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const newUnc: UncInput = {
+                                id: `unc_${Date.now().toString(36)}`,
+                                soUnc: '',
+                                soTienUnc: 0,
+                                ngayUnc: `${y1}-01-15`,
+                                loaiUnc: 'Thu',
+                              };
+                              upsertCum(maDonVi, {
+                                ...dot,
+                                uncs: [...dot.uncs, newUnc],
+                              });
+                              startEditUnc(dot.id, newUnc);
+                            }}
+                            className="text-sky-700 hover:underline"
+                          >
+                            + Thêm UNC mới
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -3202,6 +3226,83 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
           </div>
         </div>
       )}
+
+      {editable &&
+        uncPickerDotId &&
+        (() => {
+          const targetIdx = unit.cums.findIndex((c) => c.id === uncPickerDotId);
+          if (targetIdx === -1) return null;
+          const targetDot = unit.cums[targetIdx];
+          if (!targetDot) return null;
+          const targetDotCalc = summary.cums[targetIdx];
+          const targetDotName =
+            targetDot.tenCum &&
+            targetDot.tenCum.trim() &&
+            targetDot.tenCum.trim() !== `Đợt #${targetDot.stt}`
+              ? `Đợt #${targetDot.stt} (${targetDot.tenCum.trim()})`
+              : `Đợt #${targetDot.stt}`;
+
+          return (
+            <UncPickerModal
+              targetDot={targetDot}
+              targetDotCalc={targetDotCalc}
+              cums={unit.cums}
+              cumCalcs={summary.cums}
+              separator={sep}
+              onClose={() => setUncPickerDotId(null)}
+              onRequestMove={(items: UncPickerSelectionItem[]) => {
+                if (items.length === 0) return;
+                const formatOne = (x: UncPickerSelectionItem) =>
+                  `Số UNC: ${x.unc.soUnc || '(Chưa có số UNC)'} | Số tiền: ${formatCurrency(
+                    x.unc.soTienUnc,
+                    sep
+                  )} | Ngày: ${x.unc.ngayUnc} | Loại: ${x.unc.loaiUnc}`;
+
+                let message: string;
+                const firstItem = items[0];
+                if (items.length === 1 && firstItem) {
+                  message =
+                    `Bạn có chắc chắn muốn chuyển chứng từ UNC sau vào ${targetDotName}?\n\n` +
+                    `• ${formatOne(firstItem)}\n` +
+                    `• Đang ở: ${firstItem.fromDotLabel} → Chuyển sang: ${targetDotName}\n\n` +
+                    `(Chứng từ sẽ được gỡ khỏi ${firstItem.fromDotLabel} và thêm vào ${targetDotName}.)`;
+                } else {
+                  const totalAmt = sumExact(items.map((x) => x.unc.soTienUnc));
+                  const previewLines = items
+                    .slice(0, 5)
+                    .map((x, i) => `${i + 1}. ${formatOne(x)} [Từ ${x.fromDotLabel}]`);
+                  if (items.length > 5) {
+                    previewLines.push(`... và ${items.length - 5} chứng từ UNC khác.`);
+                  }
+                  message =
+                    `Bạn có chắc chắn muốn chuyển ${items.length} chứng từ UNC (tổng tiền: ${formatCurrency(
+                      totalAmt,
+                      sep
+                    )}) vào ${targetDotName}?\n\n` +
+                    `${previewLines.join('\n')}\n\n` +
+                    `(Các chứng từ sẽ được gỡ khỏi đợt cũ và thêm vào ${targetDotName}.)`;
+                }
+
+                askConfirm(
+                  {
+                    title: `Xác nhận thêm UNC vào ${targetDotName}`,
+                    message,
+                    confirmText: `Xác nhận chuyển (${items.length})`,
+                    tone: 'primary',
+                  },
+                  () => {
+                    moveUncsToCum(
+                      maDonVi,
+                      items.map((x) => ({ fromCumId: x.fromCumId, uncId: x.unc.id })),
+                      targetDot.id
+                    );
+                    setUncPickerDotId(null);
+                  }
+                );
+              }}
+            />
+          );
+        })()}
     </div>
   );
 }

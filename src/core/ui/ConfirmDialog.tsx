@@ -6,6 +6,7 @@ export interface ConfirmOptions {
   message: string;
   confirmText?: string;
   cancelText?: string;
+  tone?: 'danger' | 'primary';
 }
 
 interface PendingConfirm extends ConfirmOptions {
@@ -36,7 +37,9 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   return (
     <ConfirmContext.Provider value={{ askConfirm }}>
       {children}
-      {pending && (
+      {pending && (() => {
+        const isPrimary = pending.tone === 'primary';
+        return (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
           onClick={handleClose}
@@ -46,14 +49,20 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-700">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                  isPrimary
+                    ? 'bg-sky-100 text-sky-700'
+                    : 'bg-rose-100 text-rose-700'
+                }`}
+              >
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-bold text-slate-900">
                   {pending.title ?? 'Xác nhận xóa dữ liệu'}
                 </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-slate-600">
                   {pending.message}
                 </p>
               </div>
@@ -70,14 +79,19 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={handleConfirm}
-                className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white ${
+                  isPrimary
+                    ? 'bg-sky-700 hover:bg-sky-800'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
               >
                 {pending.confirmText ?? 'Xác nhận xóa'}
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </ConfirmContext.Provider>
   );
 }

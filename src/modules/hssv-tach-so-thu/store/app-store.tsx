@@ -210,6 +210,11 @@ interface AppStoreContextValue {
   deleteCum: (maDonVi: string, cumId: string) => void;
   moveCum: (maDonVi: string, cumId: string, direction: 'up' | 'down') => void;
   moveUncToCum: (maDonVi: string, fromCumId: string, uncId: string, toCumId: string) => void;
+  moveUncsToCum: (
+    maDonVi: string,
+    items: Array<{ fromCumId: string; uncId: string }>,
+    toCumId: string
+  ) => void;
   movePhatSinhToCum: (maDonVi: string, fromCumId: string, psId: string, toCumId: string) => void;
   appendImportedUncs: (maDonVi: string, uncs: Array<Omit<UncInput, 'id'>>) => number;
   appendImportedPhatSinhRows: (
@@ -1974,6 +1979,69 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [mutateActiveUnit]
   );
 
+  const moveUncsToCum = useCallback(
+    (
+      maDonVi: string,
+      items: Array<{ fromCumId: string; uncId: string }>,
+      toCumId: string
+    ) => {
+      const seen = new Set<string>();
+      const filtered: Array<{ fromCumId: string; uncId: string }> = [];
+      for (const item of items) {
+        if (item.fromCumId === toCumId) continue;
+        const key = `${item.fromCumId}__${item.uncId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        filtered.push(item);
+      }
+      if (filtered.length === 0) return;
+
+      mutateActiveUnit(
+        maDonVi,
+        (u) => {
+          const toCum = u.cums.find((c) => c.id === toCumId);
+          if (!toCum) return u;
+
+          const movedUncs: UncInput[] = [];
+          const removedIdsByCum = new Map<string, Set<string>>();
+
+          for (const item of filtered) {
+            const fromCum = u.cums.find((c) => c.id === item.fromCumId);
+            if (!fromCum) continue;
+            const unc = fromCum.uncs.find((x) => x.id === item.uncId);
+            if (!unc) continue;
+            movedUncs.push(unc);
+            let removedSet = removedIdsByCum.get(item.fromCumId);
+            if (!removedSet) {
+              removedSet = new Set<string>();
+              removedIdsByCum.set(item.fromCumId, removedSet);
+            }
+            removedSet.add(item.uncId);
+          }
+
+          if (movedUncs.length === 0) return u;
+
+          return {
+            ...u,
+            cums: u.cums.map((c) => {
+              if (c.id === toCumId) {
+                return { ...c, uncs: [...c.uncs, ...movedUncs] };
+              }
+              const removedSet = removedIdsByCum.get(c.id);
+              if (removedSet) {
+                return { ...c, uncs: c.uncs.filter((x) => !removedSet.has(x.id)) };
+              }
+              return c;
+            }),
+          };
+        },
+        'update',
+        `Chuyển ${filtered.length} chứng từ UNC giữa các đợt`
+      );
+    },
+    [mutateActiveUnit]
+  );
+
   const movePhatSinhToCum = useCallback(
     (maDonVi: string, fromCumId: string, psId: string, toCumId: string) => {
       if (fromCumId === toCumId) return;
@@ -2750,6 +2818,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     deleteCum,
     moveCum,
     moveUncToCum,
+    moveUncsToCum,
     movePhatSinhToCum,
     appendImportedUncs,
     appendImportedPhatSinhRows,
