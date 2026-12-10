@@ -221,6 +221,14 @@ interface AppStoreContextValue {
     maDonVi: string,
     rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>
   ) => number;
+  replaceGiamHoanTraRecoveryRows: (
+    maDonVi: string,
+    upgrades: ReadonlyArray<{
+      cumId: string;
+      oldPsIds: ReadonlyArray<string>;
+      newRows: ReadonlyArray<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>;
+    }>
+  ) => number;
   updateCsskbdMonths: (maDonVi: string, months: boolean[]) => void;
   updateUnitManualFields: (
     maDonVi: string,
@@ -2170,6 +2178,56 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [mutateActiveUnit]
   );
 
+  const replaceGiamHoanTraRecoveryRows = useCallback(
+    (
+      maDonVi: string,
+      upgrades: ReadonlyArray<{
+        cumId: string;
+        oldPsIds: ReadonlyArray<string>;
+        newRows: ReadonlyArray<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>;
+      }>
+    ) => {
+      if (upgrades.length === 0) return 0;
+      const stamp = Date.now().toString(36);
+      const upgradesByCum = new Map<string, typeof upgrades>();
+      upgrades.forEach((up) => {
+        const list = upgradesByCum.get(up.cumId) ?? [];
+        upgradesByCum.set(up.cumId, [...list, up]);
+      });
+
+      mutateActiveUnit(
+        maDonVi,
+        (u) => ({
+          ...u,
+          cums: u.cums.map((c) => {
+            const cumUpgrades = upgradesByCum.get(c.id);
+            if (!cumUpgrades || cumUpgrades.length === 0) return c;
+            let nextPs = [...c.phatSinhs];
+            cumUpgrades.forEach((up, uIdx) => {
+              const oldIdSet = new Set(up.oldPsIds);
+              const firstIdx = nextPs.findIndex((p) => oldIdSet.has(p.id));
+              if (firstIdx === -1) return;
+              const prefix = nextPs.slice(0, firstIdx).filter((p) => !oldIdSet.has(p.id));
+              const suffix = nextPs.slice(firstIdx).filter((p) => !oldIdSet.has(p.id));
+              const inserted: PhatSinhInput[] = up.newRows.map((item, nIdx) => ({
+                ...item,
+                id: `ps_rec_${stamp}_${uIdx}_${nIdx}`,
+                cumId: c.id,
+                nguon: 'NAM_NAY',
+              }));
+              nextPs = [...prefix, ...inserted, ...suffix];
+            });
+            return { ...c, phatSinhs: nextPs };
+          }),
+        }),
+        'update',
+        `Cập nhật tách ${upgrades.length} đợt Giảm hoàn trả theo mức thù lao gốc`
+      );
+      return upgrades.length;
+    },
+    [mutateActiveUnit]
+  );
+
   const updateCsskbdMonths = useCallback(
     (maDonVi: string, months: boolean[]) => {
       mutateActiveUnit(maDonVi, (u) => ({ ...u, csskbdThang: months }), 'update', 'Cập nhật tháng đủ ĐK CSSKBĐ');
@@ -2822,6 +2880,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     movePhatSinhToCum,
     appendImportedUncs,
     appendImportedPhatSinhRows,
+    replaceGiamHoanTraRecoveryRows,
     updateCsskbdMonths,
     updateUnitManualFields,
     updateD11Annotation,

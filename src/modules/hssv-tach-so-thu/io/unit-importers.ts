@@ -10,9 +10,10 @@ import {
   intervalLength,
   toMonthIndex,
 } from '@core/math/month-index';
-import type { MucDongConfig } from '@core/types';
+import type { MucDongConfig, ThuLaoRuleConfig } from '@core/types';
 import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
+import { isGiamHoanTraDeducted, resolveThuLaoRule } from '../engine/row-calc';
 import type { DonViKyInput, LoaiUnc, PhatSinhInput, UncInput } from '../types';
 import { normalizeLoaiUnc, parseSmartDate } from './smart-paste';
 import { downloadWorkbookBuffer } from './standard-importers';
@@ -874,12 +875,27 @@ export interface AnalyzedImportGroup {
   denThang: number; // tháng hết HSD trên Bảng đối chiếu (khác DEN_THANG trên D03a)
   denNam: number;
   expectedAmount: number;
+  thuLaoGocRuleId?: string;
+  thuLaoGocUnmatched?: boolean;
   status: 'ready' | 'warning_diff_amount' | 'needs_rate' | 'blocked_duplicate';
   message?: string;
 }
 
+export interface D03aRecoveryUpgradeItem {
+  batchKey: string;
+  namPs: number;
+  thangPs: number;
+  dotPs: number;
+  cumId: string;
+  cumStt: number;
+  cumName?: string;
+  oldRows: PhatSinhInput[];
+  replacementGroups: AnalyzedImportGroup[];
+}
+
 export interface D03aAnalysisResult {
   groups: AnalyzedImportGroup[];
+  recoveryUpgrades: D03aRecoveryUpgradeItem[];
   warnings: {
     boSungTang: D03aWarningItem[];
     boSungGiam: D03aWarningItem[];
@@ -910,6 +926,8 @@ interface CandidateIndividual {
   tuNam: number;
   denThang: number;
   denNam: number;
+  thuLaoGocRuleId?: string;
+  thuLaoGocUnmatched?: boolean;
 }
 
 function findMucDongMatch(
@@ -971,8 +989,16 @@ export function analyzeUnitD03aImport(params: {
   dstgThang12Rows: ReadonlyArray<CachedDstgRow>;
   unit: DonViKyInput;
   mucDongs: ReadonlyArray<MucDongConfig>;
+  thuLaoRules?: ReadonlyArray<ThuLaoRuleConfig>;
 }): D03aAnalysisResult {
-  const { d03aRows, psTangGiamRows, dstgThang12Rows, unit, mucDongs } = params;
+  const {
+    d03aRows,
+    psTangGiamRows,
+    dstgThang12Rows,
+    unit,
+    mucDongs,
+    thuLaoRules = [],
+  } = params;
   const mucDongMap = new Map(mucDongs.map((m) => [m.id, m]));
 
   // Bước 1: Chuẩn bị tra cứu Mức lương cũ từ 8. PS tăng giảm theo (soBhxh, namPs, thangPs, phuongAn), xếp theo Ngày PS tăng dần
@@ -1028,6 +1054,9 @@ export function analyzeUnitD03aImport(params: {
         namPs: number;
         thangPs: number;
         dotPs: number;
+        tuThang: number;
+        tuNam: number;
+        soThang: number;
         hsdEndIdx: number;
         tyLeNsnn: number | null;
       }
@@ -1057,6 +1086,9 @@ export function analyzeUnitD03aImport(params: {
       namPs: dstg.namPs,
       thangPs: dstg.thangPs,
       dotPs: dstg.dotPs,
+      tuThang: dstg.tuThang,
+      tuNam: dstg.tuNam,
+      soThang: dstg.soThang,
       hsdEndIdx: dstg.hsdEndIdx,
       tyLeNsnn: dstg.tyLeNsnn ?? null,
     });
@@ -1154,6 +1186,15 @@ export function analyzeUnitD03aImport(params: {
     return [ev.row.namPs, ev.row.thangPs, ev.row.dotPs, 2];
   };
 
+  interface IncreaseSegment {
+    startIdx: number;
+    endIdx: number;
+    namPsGoc: number;
+    thangPsGoc: number;
+    soThangTangGoc: number;
+    tyLeNsnn: number | null;
+  }
+
   for (const events of timelineByPerson.values()) {
     events.sort((a, b) => {
       const ra = eventRank(a);
@@ -1163,6 +1204,7 @@ export function analyzeUnitD03aImport(params: {
 
     let activeHsdEndIdx: number | null = null;
     let lastTyLeNsnn: number | null = null;
+    let activeSegments: IncreaseSegment[] = [];
 
     for (const ev of events) {
       if (ev.kind === 'INC_DSTG') {
@@ -1171,10 +1213,26 @@ export function analyzeUnitD03aImport(params: {
         if (ev.tyLeNsnn !== null) {
           lastTyLeNsnn = ev.tyLeNsnn;
         }
+        activeSegments.push({
+          startIdx: toMonthIndex(ev.tuNam, ev.tuThang),
+          endIdx: ev.hsdEndIdx,
+          namPsGoc: ev.namPs,
+          thangPsGoc: ev.thangPs,
+          soThangTangGoc: ev.soThang,
+          tyLeNsnn: ev.tyLeNsnn,
+        });
       } else if (ev.kind === 'INC_T') {
         activeHsdEndIdx =
           activeHsdEndIdx === null ? ev.hsdEndIdx : Math.max(activeHsdEndIdx, ev.hsdEndIdx);
         lastTyLeNsnn = ev.row.tyLeNsnn ?? 0;
+        activeSegments.push({
+          startIdx: toMonthIndex(ev.row.tuNam, ev.row.tuThang),
+          endIdx: ev.hsdEndIdx,
+          namPsGoc: ev.row.namPs,
+          thangPsGoc: ev.row.thangPs,
+          soThangTangGoc: ev.row.soThang,
+          tyLeNsnn: ev.row.tyLeNsnn ?? 0,
+        });
       } else {
         const row = ev.row;
         if (activeHsdEndIdx === null) {
@@ -1210,50 +1268,154 @@ export function analyzeUnitD03aImport(params: {
         }
 
         // tuThangIdx < currentHsdEnd + 1 -> Giảm hoàn trả (Từ tháng = TU_THANG D03a, Đến tháng = Tháng hết HSD)
-        const denHsd = fromMonthIndex(currentHsdEnd);
-        // Lấy tỷ lệ NSNN từ phát sinh tăng trước đó; fallback tỷ lệ trên dòng giảm nếu dòng trước không có (DSTG)
-        const effectiveTyLeNsnn = lastTyLeNsnn !== null ? lastTyLeNsnn : row.tyLeNsnn;
-        const donGiaDtCalc =
-          effectiveTyLeNsnn !== null
-            ? roundHalfAwayFromZero(
-                new Decimal(ev.mucLuong).times(0.045).times((100 - effectiveTyLeNsnn) / 100),
-                0
-              )
-            : null;
-        const md = matchMucDongByPriceAndNsnn(
-          donGiaDtCalc,
-          effectiveTyLeNsnn,
-          mucDongs,
-          unit.ky.id
-        );
+        const ymGiam = `${row.namPs}-${String(row.thangPs).padStart(2, '0')}`;
+        const inRecoveryPhase =
+          thuLaoRules.length > 0 && isGiamHoanTraDeducted(thuLaoRules, ymGiam);
 
-        candidates.push({
-          maQt: row.maQt,
-          namPs: row.namPs,
-          thangPs: row.thangPs,
-          dotPs: row.dotPs,
-          loaiPs: 'Giảm hoàn trả',
-          mucLuong: ev.mucLuong,
-          tyLeNsnn: effectiveTyLeNsnn,
-          donGiaDtCalc,
-          mucDongId: md?.id ?? '',
-          sign: -1,
-          tuThang: row.tuThang,
-          tuNam: row.tuNam,
-          denThang: denHsd.month,
-          denNam: denHsd.year,
-        });
+        if (!inRecoveryPhase || activeSegments.length === 0) {
+          const denHsd = fromMonthIndex(currentHsdEnd);
+          const effectiveTyLeNsnn = lastTyLeNsnn !== null ? lastTyLeNsnn : row.tyLeNsnn;
+          const donGiaDtCalc =
+            effectiveTyLeNsnn !== null
+              ? roundHalfAwayFromZero(
+                  new Decimal(ev.mucLuong).times(0.045).times((100 - effectiveTyLeNsnn) / 100),
+                  0
+                )
+              : null;
+          const md = matchMucDongByPriceAndNsnn(
+            donGiaDtCalc,
+            effectiveTyLeNsnn,
+            mucDongs,
+            unit.ky.id
+          );
+
+          candidates.push({
+            maQt: row.maQt,
+            namPs: row.namPs,
+            thangPs: row.thangPs,
+            dotPs: row.dotPs,
+            loaiPs: 'Giảm hoàn trả',
+            mucLuong: ev.mucLuong,
+            tyLeNsnn: effectiveTyLeNsnn,
+            donGiaDtCalc,
+            mucDongId: md?.id ?? '',
+            sign: -1,
+            tuThang: row.tuThang,
+            tuNam: row.tuNam,
+            denThang: denHsd.month,
+            denNam: denHsd.year,
+          });
+        } else {
+          // Giai đoạn có thu hồi thù lao: truy từng tháng bị giảm về đoạn tăng gốc để lấy đúng QĐ/tỷ lệ đã chi
+          const resolveSegmentForMonth = (mIdx: number): IncreaseSegment => {
+            for (let s = activeSegments.length - 1; s >= 0; s--) {
+              const seg = activeSegments[s]!;
+              if (seg.startIdx <= mIdx && mIdx <= seg.endIdx) return seg;
+            }
+            for (let s = activeSegments.length - 1; s >= 0; s--) {
+              const seg = activeSegments[s]!;
+              if (seg.endIdx >= mIdx) return seg;
+            }
+            return activeSegments[activeSegments.length - 1]!;
+          };
+
+          interface SubRange {
+            startIdx: number;
+            endIdx: number;
+            ruleId: string | undefined;
+            unmatched: boolean;
+            tyLeNsnn: number | null;
+          }
+          const subRanges: SubRange[] = [];
+
+          for (let m = tuThangIdx; m <= currentHsdEnd; m++) {
+            const seg = resolveSegmentForMonth(m);
+            const ymGoc = `${seg.namPsGoc}-${String(seg.thangPsGoc).padStart(2, '0')}`;
+            const origRule = resolveThuLaoRule(thuLaoRules, ymGoc, seg.soThangTangGoc);
+            const ruleId = origRule?.id;
+            const unmatched = !origRule;
+            const segNsnn =
+              seg.tyLeNsnn !== null
+                ? seg.tyLeNsnn
+                : lastTyLeNsnn !== null
+                  ? lastTyLeNsnn
+                  : row.tyLeNsnn;
+
+            const lastSub = subRanges[subRanges.length - 1];
+            if (
+              lastSub &&
+              lastSub.ruleId === ruleId &&
+              lastSub.unmatched === unmatched &&
+              lastSub.tyLeNsnn === segNsnn &&
+              lastSub.endIdx + 1 === m
+            ) {
+              lastSub.endIdx = m;
+            } else {
+              subRanges.push({
+                startIdx: m,
+                endIdx: m,
+                ruleId,
+                unmatched,
+                tyLeNsnn: segNsnn,
+              });
+            }
+          }
+
+          for (const sub of subRanges) {
+            const tuSub = fromMonthIndex(sub.startIdx);
+            const denSub = fromMonthIndex(sub.endIdx);
+            const donGiaDtCalc =
+              sub.tyLeNsnn !== null
+                ? roundHalfAwayFromZero(
+                    new Decimal(ev.mucLuong).times(0.045).times((100 - sub.tyLeNsnn) / 100),
+                    0
+                  )
+                : null;
+            const md = matchMucDongByPriceAndNsnn(
+              donGiaDtCalc,
+              sub.tyLeNsnn,
+              mucDongs,
+              unit.ky.id
+            );
+
+            candidates.push({
+              maQt: row.maQt,
+              namPs: row.namPs,
+              thangPs: row.thangPs,
+              dotPs: row.dotPs,
+              loaiPs: 'Giảm hoàn trả',
+              mucLuong: ev.mucLuong,
+              tyLeNsnn: sub.tyLeNsnn,
+              donGiaDtCalc,
+              mucDongId: md?.id ?? '',
+              sign: -1,
+              tuThang: tuSub.month,
+              tuNam: tuSub.year,
+              denThang: denSub.month,
+              denNam: denSub.year,
+              thuLaoGocRuleId: sub.ruleId,
+              thuLaoGocUnmatched: sub.unmatched,
+            });
+          }
+        }
 
         activeHsdEndIdx = tuThangIdx - 1;
+        activeSegments = activeSegments
+          .filter((seg) => seg.startIdx < tuThangIdx)
+          .map((seg) =>
+            seg.endIdx >= tuThangIdx ? { ...seg, endIdx: tuThangIdx - 1 } : seg
+          );
       }
     }
   }
 
-  // Bước 4: Gom nhóm theo (MA_QT, Loại PS, Mức đóng / Đơn giá, Từ tháng/năm, Đến tháng/năm)
+  // Bước 4: Gom nhóm theo (MA_QT, Loại PS, Mức đóng / Đơn giá, Từ tháng/năm, Đến tháng/năm, Mức thù lao thu hồi gốc)
   const groupedMap = new Map<string, Omit<AnalyzedImportGroup, 'expectedAmount' | 'status' | 'message'>>();
   for (const item of candidates) {
     const rateKey = item.mucDongId || `RAW_${item.donGiaDtCalc ?? 'NONE'}_${item.mucLuong}`;
-    const groupKey = `${item.maQt}__${item.loaiPs}__${rateKey}__${item.tuNam}-${item.tuThang}__${item.denNam}-${item.denThang}`;
+    const ruleKey =
+      item.thuLaoGocRuleId ?? (item.thuLaoGocUnmatched ? 'UNMATCHED' : 'DEFAULT');
+    const groupKey = `${item.maQt}__${item.loaiPs}__${rateKey}__${item.tuNam}-${item.tuThang}__${item.denNam}-${item.denThang}__${ruleKey}`;
     const existing = groupedMap.get(groupKey);
     if (existing) {
       existing.soLuong += item.sign;
@@ -1274,6 +1436,8 @@ export function analyzeUnitD03aImport(params: {
         tuNam: item.tuNam,
         denThang: item.denThang,
         denNam: item.denNam,
+        thuLaoGocRuleId: item.thuLaoGocRuleId,
+        thuLaoGocUnmatched: item.thuLaoGocUnmatched,
       });
     }
   }
@@ -1297,17 +1461,36 @@ export function analyzeUnitD03aImport(params: {
     slByBatch.set(key, list);
   }
 
+  interface ExistingCumRowEntry {
+    cumId: string;
+    cumStt: number;
+    cumName?: string;
+    row: PhatSinhInput;
+    amount: number;
+  }
   const cumsByBatch = new Map<string, number[]>();
+  const existingCumEntriesByBatch = new Map<string, ExistingCumRowEntry[]>();
   for (const cum of unit.cums) {
     for (const p of cum.phatSinhs) {
       const key = `${p.namPs}.${p.thangPs}.${p.dotPs}__${p.loaiPs}`;
+      const amt = calcPsDtAmount(p);
       const list = cumsByBatch.get(key) ?? [];
-      list.push(calcPsDtAmount(p));
+      list.push(amt);
       cumsByBatch.set(key, list);
+
+      const entryList = existingCumEntriesByBatch.get(key) ?? [];
+      entryList.push({
+        cumId: cum.id,
+        cumStt: cum.stt,
+        cumName: cum.tenCum,
+        row: p,
+        amount: amt,
+      });
+      existingCumEntriesByBatch.set(key, entryList);
     }
   }
 
-  const groups: AnalyzedImportGroup[] = Array.from(groupedMap.values())
+  const rawGroups = Array.from(groupedMap.values())
     .sort(
       (a, b) =>
         a.namPs - b.namPs ||
@@ -1315,7 +1498,8 @@ export function analyzeUnitD03aImport(params: {
         a.dotPs - b.dotPs ||
         a.loaiPs.localeCompare(b.loaiPs) ||
         a.tuNam - b.tuNam ||
-        a.tuThang - b.tuThang
+        a.tuThang - b.tuThang ||
+        (a.thuLaoGocRuleId ?? '').localeCompare(b.thuLaoGocRuleId ?? '')
     )
     .map((g) => {
       const md = mucDongMap.get(g.mucDongId);
@@ -1325,50 +1509,132 @@ export function analyzeUnitD03aImport(params: {
         toMonthIndex(g.denNam, g.denThang)
       );
       const expectedAmount = new Decimal(months).times(unitPrice).times(g.soLuong).toNumber();
-      const batchKey = `${g.namPs}.${g.thangPs}.${g.dotPs}__${g.loaiPs}`;
-
-      const slAmounts = slByBatch.get(batchKey);
-      const cumAmounts = cumsByBatch.get(batchKey);
-
-      const matchesAmount = (arr: number[] | undefined): boolean => {
-        if (!arr || arr.length === 0) return false;
-        const total = arr.reduce((acc, v) => acc + v, 0);
-        return arr.some((v) => v === expectedAmount) || total === expectedAmount;
-      };
-
-      let status: AnalyzedImportGroup['status'] = 'ready';
-      let message: string | undefined;
-
-      if (slAmounts && matchesAmount(slAmounts)) {
-        status = 'blocked_duplicate';
-        message = 'Đã có trong SL năm trước (trùng đợt và số tiền)';
-      } else if (cumAmounts && matchesAmount(cumAmounts)) {
-        status = 'blocked_duplicate';
-        message = 'Đã có trên Bảng đối chiếu (trùng đợt và số tiền)';
-      } else if (!g.mucDongId) {
-        status = 'needs_rate';
-        message =
-          g.donGiaDtCalc !== null
-            ? `Đơn giá ${g.donGiaDtCalc} chưa khớp danh mục Mức đóng — vui lòng chọn Mức đóng`
-            : 'Chưa xác định được Tỷ lệ NSNN / Mức đóng — vui lòng chọn Mức đóng trước khi thêm';
-      } else if (cumAmounts && cumAmounts.length > 0) {
-        status = 'warning_diff_amount';
-        message = 'Trùng mã đợt phát sinh trên Bảng đối chiếu nhưng khác số tiền — bấm thêm sẽ nối vào đợt sẵn có';
-      } else if (slAmounts && slAmounts.length > 0) {
-        status = 'warning_diff_amount';
-        message = 'Trùng mã đợt phát sinh trong SL năm trước nhưng khác số tiền';
-      }
-
-      return {
-        ...g,
-        expectedAmount,
-        status,
-        message,
-      };
+      return { ...g, expectedAmount };
     });
+
+  const batchAnalyzedTotals = new Map<string, number>();
+  const batchAnalyzedGroupsMap = new Map<string, typeof rawGroups>();
+  for (const g of rawGroups) {
+    const batchKey = `${g.namPs}.${g.thangPs}.${g.dotPs}__${g.loaiPs}`;
+    batchAnalyzedTotals.set(batchKey, (batchAnalyzedTotals.get(batchKey) ?? 0) + g.expectedAmount);
+    const list = batchAnalyzedGroupsMap.get(batchKey) ?? [];
+    list.push(g);
+    batchAnalyzedGroupsMap.set(batchKey, list);
+  }
+
+  const batchTotalMatchedCum = new Set<string>();
+  const batchTotalMatchedSl = new Set<string>();
+  const recoveryUpgrades: D03aRecoveryUpgradeItem[] = [];
+  const upgradeEligibleBatchKeys = new Set<string>();
+
+  for (const [batchKey, batchGroups] of batchAnalyzedGroupsMap.entries()) {
+    const analyzedTotal = batchAnalyzedTotals.get(batchKey) ?? 0;
+    const slAmounts = slByBatch.get(batchKey);
+    if (slAmounts && slAmounts.length > 0) {
+      const slTotal = slAmounts.reduce((acc, v) => acc + v, 0);
+      if (slTotal === analyzedTotal) batchTotalMatchedSl.add(batchKey);
+    }
+
+    const cumEntries = existingCumEntriesByBatch.get(batchKey);
+    if (cumEntries && cumEntries.length > 0) {
+      const cumTotal = cumEntries.reduce((acc, e) => acc + e.amount, 0);
+      if (cumTotal === analyzedTotal) {
+        batchTotalMatchedCum.add(batchKey);
+
+        const firstGroup = batchGroups[0]!;
+        const ymGiam = `${firstGroup.namPs}-${String(firstGroup.thangPs).padStart(2, '0')}`;
+        const isRecoveryBatch =
+          firstGroup.loaiPs === 'Giảm hoàn trả' &&
+          thuLaoRules.length > 0 &&
+          isGiamHoanTraDeducted(thuLaoRules, ymGiam);
+
+        const hasMissingExistingRule = cumEntries.some((e) => !e.row.thuLaoGocRuleId);
+        const hasResolvedNewRule = batchGroups.some((g) => Boolean(g.thuLaoGocRuleId));
+        const cumIds = new Set(cumEntries.map((e) => e.cumId));
+
+        if (isRecoveryBatch && hasMissingExistingRule && hasResolvedNewRule && cumIds.size === 1) {
+          const singleRateFallback =
+            new Set(cumEntries.map((e) => e.row.mucDongId).filter(Boolean)).size === 1
+              ? cumEntries[0]!.row.mucDongId
+              : '';
+          const replacementGroups: AnalyzedImportGroup[] = batchGroups.map((g) => ({
+            ...g,
+            mucDongId: g.mucDongId || singleRateFallback,
+            status: 'blocked_duplicate',
+            message:
+              'Đã có trên Bảng đối chiếu (chưa gắn mức thù lao gốc — dùng nút Cập nhật mức thu hồi ở trên)',
+          }));
+
+          if (replacementGroups.every((rg) => Boolean(rg.mucDongId))) {
+            upgradeEligibleBatchKeys.add(batchKey);
+            recoveryUpgrades.push({
+              batchKey,
+              namPs: firstGroup.namPs,
+              thangPs: firstGroup.thangPs,
+              dotPs: firstGroup.dotPs,
+              cumId: cumEntries[0]!.cumId,
+              cumStt: cumEntries[0]!.cumStt,
+              cumName: cumEntries[0]!.cumName,
+              oldRows: cumEntries.map((e) => e.row),
+              replacementGroups,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const groups: AnalyzedImportGroup[] = rawGroups.map((g) => {
+    const batchKey = `${g.namPs}.${g.thangPs}.${g.dotPs}__${g.loaiPs}`;
+    const slAmounts = slByBatch.get(batchKey);
+    const cumAmounts = cumsByBatch.get(batchKey);
+
+    const matchesAmount = (arr: number[] | undefined): boolean => {
+      if (!arr || arr.length === 0) return false;
+      const total = arr.reduce((acc, v) => acc + v, 0);
+      return arr.some((v) => v === g.expectedAmount) || total === g.expectedAmount;
+    };
+
+    let status: AnalyzedImportGroup['status'] = 'ready';
+    let message: string | undefined;
+
+    if (batchTotalMatchedSl.has(batchKey) || (slAmounts && matchesAmount(slAmounts))) {
+      status = 'blocked_duplicate';
+      message = 'Đã có trong SL năm trước (trùng đợt và số tiền)';
+    } else if (upgradeEligibleBatchKeys.has(batchKey)) {
+      status = 'blocked_duplicate';
+      message =
+        'Đã có trên Bảng đối chiếu (chưa gắn mức thù lao thu hồi gốc — dùng nút Cập nhật mức thu hồi ở trên)';
+    } else if (batchTotalMatchedCum.has(batchKey) || (cumAmounts && matchesAmount(cumAmounts))) {
+      status = 'blocked_duplicate';
+      message = 'Đã có trên Bảng đối chiếu (trùng đợt và số tiền)';
+    } else if (!g.mucDongId) {
+      status = 'needs_rate';
+      message =
+        g.donGiaDtCalc !== null
+          ? `Đơn giá ${g.donGiaDtCalc} chưa khớp danh mục Mức đóng — vui lòng chọn Mức đóng`
+          : 'Chưa xác định được Tỷ lệ NSNN / Mức đóng — vui lòng chọn Mức đóng trước khi thêm';
+    } else if (cumAmounts && cumAmounts.length > 0) {
+      status = 'warning_diff_amount';
+      message =
+        'Trùng mã đợt phát sinh trên Bảng đối chiếu nhưng khác số tiền — bấm thêm sẽ nối vào đợt sẵn có';
+    } else if (slAmounts && slAmounts.length > 0) {
+      status = 'warning_diff_amount';
+      message = 'Trùng mã đợt phát sinh trong SL năm trước nhưng khác số tiền';
+    } else if (g.thuLaoGocUnmatched) {
+      message = 'Mã đợt tăng gốc quá cũ không có trong danh mục — hãy chọn mức thù lao thu hồi (hoặc chọn sau trên bảng)';
+    }
+
+    return {
+      ...g,
+      status,
+      message,
+    };
+  });
 
   return {
     groups,
+    recoveryUpgrades,
     warnings: {
       boSungTang,
       boSungGiam,

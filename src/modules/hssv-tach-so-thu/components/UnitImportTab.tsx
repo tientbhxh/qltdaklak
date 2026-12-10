@@ -8,13 +8,18 @@ import {
   FileSpreadsheet,
   Lock,
   Plus,
+  RefreshCw,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
-import type { MucDongConfig, ThousandSeparator } from '@core/types';
+import type { MucDongConfig, ThousandSeparator, ThuLaoRuleConfig } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
 import { MucDongOptions } from './MucDongOptions';
+import {
+  formatThuLaoRuleOptionLabel,
+  formatThuLaoRuleShortBadge,
+} from '../engine/row-calc';
 import { downloadUnitImportTemplate } from '../io/standard-importers';
 import {
   clearUnitImportCacheSource,
@@ -33,6 +38,7 @@ import {
   parseUnitDstgThang12File,
   parseUnitPsTangGiamFile,
   type AnalyzedImportGroup,
+  type D03aRecoveryUpgradeItem,
   type D03aWarningItem,
   type ReconciledUncRow,
   type UnitUncImportResult,
@@ -49,8 +55,16 @@ interface UnitImportTabProps {
   editable: boolean;
   separator: ThousandSeparator;
   activeMucDongs: ReadonlyArray<MucDongConfig>;
+  thuLaoRules: ReadonlyArray<ThuLaoRuleConfig>;
   onAppendUncs: (uncs: Array<Omit<UncInput, 'id'>>) => number;
   onAppendPhatSinhs: (rows: Array<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>) => number;
+  onReplaceGiamHoanTraRecoveryRows: (
+    upgrades: ReadonlyArray<{
+      cumId: string;
+      oldPsIds: ReadonlyArray<string>;
+      newRows: ReadonlyArray<Omit<PhatSinhInput, 'id' | 'cumId' | 'nguon'>>;
+    }>
+  ) => number;
 }
 
 export function UnitImportTab({
@@ -63,8 +77,10 @@ export function UnitImportTab({
   editable,
   separator,
   activeMucDongs,
+  thuLaoRules,
   onAppendUncs,
   onAppendPhatSinhs,
+  onReplaceGiamHoanTraRecoveryRows,
 }: UnitImportTabProps) {
   const { askConfirm } = useConfirm();
   const [subTab, setSubTab] = useState<'unc' | 'phat_sinh'>('unc');
@@ -80,6 +96,7 @@ export function UnitImportTab({
   const [cacheReady, setCacheReady] = useState(false);
   const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [overrideRates, setOverrideRates] = useState<Record<string, string>>({});
+  const [overrideThuLaoRules, setOverrideThuLaoRules] = useState<Record<string, string>>({});
   const d03aResultRef = useRef<HTMLElement | null>(null);
 
   const isThreeSourcesReady = (c: UnitImportCacheData) =>
@@ -95,6 +112,7 @@ export function UnitImportTab({
     setUncFileName(null);
     setSourceErrors([]);
     setOverrideRates({});
+    setOverrideThuLaoRules({});
     void loadUnitImportCache(kyId, unit.maDonVi).then((loaded) => {
       if (!cancelled) {
         setCache(loaded);
@@ -150,6 +168,11 @@ export function UnitImportTab({
     return { total: liveUncRows.length, newCount, duplicateCount, errorCount };
   }, [liveUncRows]);
 
+  const thuLaoRuleMap = useMemo(
+    () => new Map(thuLaoRules.map((r) => [r.id, r])),
+    [thuLaoRules]
+  );
+
   // Phân tích D03a-TS + chuẩn hóa mức lương giảm từ PS tăng giảm + đối chiếu DSTG T12
   const d03aAnalysis = useMemo(() => {
     if (cache.d03aRows.length === 0) return null;
@@ -159,18 +182,24 @@ export function UnitImportTab({
       dstgThang12Rows: cache.dstgThang12,
       unit,
       mucDongs: activeMucDongs,
+      thuLaoRules,
     });
-  }, [cache.d03aRows, cache.psTangGiam, cache.dstgThang12, unit, activeMucDongs]);
+  }, [cache.d03aRows, cache.psTangGiam, cache.dstgThang12, unit, activeMucDongs, thuLaoRules]);
 
   const effectiveGroups = useMemo(() => {
     if (!d03aAnalysis) return [];
     return d03aAnalysis.groups.map((g) => {
       const overridden = overrideRates[g.groupKey];
       const effectiveMucDongId = overridden !== undefined ? overridden : g.mucDongId;
+      const overriddenRule = overrideThuLaoRules[g.groupKey];
+      const effectiveThuLaoRuleId =
+        overriddenRule !== undefined ? overriddenRule || undefined : g.thuLaoGocRuleId;
+
       if (!effectiveMucDongId && g.status !== 'blocked_duplicate') {
         return {
           ...g,
           mucDongId: '',
+          thuLaoGocRuleId: effectiveThuLaoRuleId,
           status: 'needs_rate' as const,
           message:
             g.donGiaDtCalc !== null
@@ -182,6 +211,7 @@ export function UnitImportTab({
         return {
           ...g,
           mucDongId: effectiveMucDongId,
+          thuLaoGocRuleId: effectiveThuLaoRuleId,
           status: 'ready' as const,
           message: 'Đã chọn mức đóng thủ công — sẵn sàng thêm',
         };
@@ -189,9 +219,10 @@ export function UnitImportTab({
       return {
         ...g,
         mucDongId: effectiveMucDongId,
+        thuLaoGocRuleId: effectiveThuLaoRuleId,
       };
     });
-  }, [d03aAnalysis, overrideRates]);
+  }, [d03aAnalysis, overrideRates, overrideThuLaoRules]);
 
   const readyGroups = useMemo(
     () =>
@@ -394,6 +425,7 @@ export function UnitImportTab({
         void clearUnitImportCacheSource(kyId, unit.maDonVi, source).then((next) => {
           setCache(next);
           setOverrideRates({});
+          setOverrideThuLaoRules({});
           setStatusMsg({ ok: true, text: `Đã xóa ${labelMap[source]}.` });
         });
       }
@@ -416,12 +448,56 @@ export function UnitImportTab({
       tuNam: g.tuNam,
       denThang: g.denThang,
       denNam: g.denNam,
+      ...(g.thuLaoGocRuleId ? { thuLaoGocRuleId: g.thuLaoGocRuleId } : {}),
     }));
     const count = onAppendPhatSinhs(payload);
     setStatusMsg({
       ok: true,
       text: `Đã đưa ${count} dòng phát sinh vào tab "Đợt phát sinh - thu tiền" (tự tách đợt theo Mã đợt PS và Loại PS).`,
     });
+  };
+
+  const handleUpgradeRecoveryBatches = (upgrades: ReadonlyArray<D03aRecoveryUpgradeItem>) => {
+    if (upgrades.length === 0) return;
+    askConfirm(
+      {
+        title: 'Cập nhật mức thù lao thu hồi cho các đợt giảm đã nhập',
+        message: `Hệ thống sẽ cập nhật/tách lại ${upgrades.length} đợt Giảm hoàn trả (chỉ thay thế các dòng Giảm hoàn trả chưa gắn mức thù lao gốc) và giữ nguyên toàn bộ chứng từ UNC, các dòng phát sinh khác cũng như giải trình D11 hiện có. Bạn có chắc chắn muốn thực hiện?`,
+        confirmText: 'Cập nhật & tách lại',
+        tone: 'primary',
+      },
+      () => {
+        const count = onReplaceGiamHoanTraRecoveryRows(
+          upgrades.map((up) => ({
+            cumId: up.cumId,
+            oldPsIds: up.oldRows.map((r) => r.id),
+            newRows: up.replacementGroups.map((g) => {
+              const effRuleId =
+                overrideThuLaoRules[g.groupKey] !== undefined
+                  ? overrideThuLaoRules[g.groupKey] || undefined
+                  : g.thuLaoGocRuleId;
+              return {
+                namPs: g.namPs,
+                thangPs: g.thangPs,
+                dotPs: g.dotPs,
+                loaiPs: g.loaiPs,
+                mucDongId: g.mucDongId,
+                soLuong: g.soLuong,
+                tuThang: g.tuThang,
+                tuNam: g.tuNam,
+                denThang: g.denThang,
+                denNam: g.denNam,
+                ...(effRuleId ? { thuLaoGocRuleId: effRuleId } : {}),
+              };
+            }),
+          }))
+        );
+        setStatusMsg({
+          ok: true,
+          text: `Đã cập nhật và tách lại ${count} đợt Giảm hoàn trả theo mức thù lao gốc (giữ nguyên toàn bộ UNC và các dòng khác).`,
+        });
+      }
+    );
   };
 
   const warningSections: Array<{
@@ -929,6 +1005,68 @@ export function UnitImportTab({
 
           {d03aAnalysis && (
             <>
+              {/* Đề xuất cập nhật mức thù lao thu hồi gốc cho các đợt đã nhập liệu trước đó */}
+              {d03aAnalysis.recoveryUpgrades.length > 0 && (
+                <section className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/70 p-4 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <div className="text-xs">
+                        <h4 className="font-bold text-amber-950">
+                          Phát hiện {d03aAnalysis.recoveryUpgrades.length} đợt Giảm hoàn trả đã nhập trước đây cần cập nhật mức thù lao thu hồi gốc
+                        </h4>
+                        <p className="mt-0.5 text-amber-900">
+                          Các đợt này đã được đưa lên Bảng đối chiếu theo tỷ lệ chung của tháng giảm. Hệ thống có thể tự động tách lại theo đúng tỷ lệ từng thẻ đã chi ở đợt tăng gốc mà vẫn giữ nguyên UNC và giải trình hiện có.
+                        </p>
+                      </div>
+                    </div>
+                    {editable && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpgradeRecoveryBatches(d03aAnalysis.recoveryUpgrades)}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" /> Cập nhật &amp; tách lại{' '}
+                        {d03aAnalysis.recoveryUpgrades.length} đợt giảm
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 text-[11px]">
+                    {d03aAnalysis.recoveryUpgrades.map((up) => (
+                      <div
+                        key={`${up.cumId}_${up.batchKey}`}
+                        className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-slate-700"
+                      >
+                        <span className="font-mono font-bold text-sky-900">
+                          Đợt #{up.cumStt} ({up.namPs}.{String(up.thangPs).padStart(2, '0')}.{up.dotPs})
+                        </span>
+                        {up.cumName ? <span className="ml-1 text-slate-500">• {up.cumName}</span> : null}
+                        <span className="mx-2 text-slate-400">|</span>
+                        <span>
+                          Trước: <strong>{up.oldRows.length}</strong> dòng ({up.oldRows.reduce((s, r) => s + r.soLuong, 0)} thẻ, chưa gắn mức gốc)
+                        </span>
+                        <span className="mx-2 text-amber-700">→</span>
+                        <span>
+                          Sau: <strong>{up.replacementGroups.length}</strong> dòng (
+                          {up.replacementGroups
+                            .map((rg) => {
+                              const rule = rg.thuLaoGocRuleId
+                                ? thuLaoRuleMap.get(rg.thuLaoGocRuleId)
+                                : undefined;
+                              const badge = rule
+                                ? formatThuLaoRuleShortBadge(rule)
+                                : 'Chưa khớp QĐ gốc';
+                              return `${rg.soLuong} thẻ [${badge}]`;
+                            })
+                            .join(' + ')}
+                          )
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Bước 2: Bảng gom nhóm đề xuất đưa vào Bảng đối chiếu */}
               <section
                 ref={d03aResultRef}
@@ -990,7 +1128,43 @@ export function UnitImportTab({
                               <td className="p-2 font-mono font-semibold text-sky-800">
                                 {g.namPs}.{String(g.thangPs).padStart(2, '0')}.{g.dotPs}
                               </td>
-                              <td className="p-2 font-medium">{g.loaiPs}</td>
+                              <td className="p-2 font-medium">
+                                <div>{g.loaiPs}</div>
+                                {g.loaiPs === 'Giảm hoàn trả' && g.thuLaoGocRuleId && (
+                                  <div className="mt-0.5">
+                                    <span className="inline-block rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                                      Thu hồi:{' '}
+                                      {thuLaoRuleMap.get(g.thuLaoGocRuleId)
+                                        ? formatThuLaoRuleShortBadge(
+                                            thuLaoRuleMap.get(g.thuLaoGocRuleId)!
+                                          )
+                                        : g.thuLaoGocRuleId}
+                                    </span>
+                                  </div>
+                                )}
+                                {g.loaiPs === 'Giảm hoàn trả' && g.thuLaoGocUnmatched && (
+                                  <div className="mt-1">
+                                    <select
+                                      value={g.thuLaoGocRuleId ?? ''}
+                                      disabled={!editable}
+                                      onChange={(e) =>
+                                        setOverrideThuLaoRules((prev) => ({
+                                          ...prev,
+                                          [g.groupKey]: e.target.value,
+                                        }))
+                                      }
+                                      className="max-w-[200px] rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-900"
+                                    >
+                                      <option value="">-- Chọn mức thu hồi gốc --</option>
+                                      {thuLaoRules.map((rule) => (
+                                        <option key={rule.id} value={rule.id}>
+                                          {formatThuLaoRuleOptionLabel(rule)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+                              </td>
                               <td className="tabular-nums p-2 text-right text-slate-600">
                                 {formatCurrency(g.mucLuong, separator)}{' '}
                                 <span className="text-[11px] text-slate-400">

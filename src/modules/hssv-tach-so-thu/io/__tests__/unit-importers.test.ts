@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
-import type { KyBaoCao, MucDongConfig } from '@core/types';
+import type { KyBaoCao, MucDongConfig, ThuLaoRuleConfig } from '@core/types';
 import type { DonViKyInput } from '../../types';
 import {
   analyzeUnitD03aImport,
@@ -425,5 +425,190 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
     expect(analysis.warnings.boQuaLuongKhong[0]?.lyDo).toContain('MUC_LUONG = 0');
     expect(analysis.warnings.boQuaLuongKhong[1]?.lyDo).toContain('không tìm thấy dòng khớp');
     expect(analysis.warnings.boQuaLuongKhong[2]?.lyDo).toContain('Mức lương cũ = 0');
+  });
+
+  it('traces original increase rates for Giảm hoàn trả >= 10/2026, splits cross-period reductions, flags old maQT, and builds recoveryUpgrades', async () => {
+    const ky2026: KyBaoCao = {
+      id: 'ky-2026',
+      maKy: '2026-2027',
+      namHienTai: 2026,
+      namSau: 2027,
+      trangThai: 'open',
+      slNamTruocMode: 'carry_forward',
+    };
+    const muc65Ky26 = { ...MUC_DONG_65, kyId: ky2026.id };
+    const rules: ThuLaoRuleConfig[] = [
+      {
+        id: 'tl-2222-1',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 1,
+        denThang: 5,
+        tyLe: 0.021,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-2222-2',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 6,
+        denThang: 11,
+        tyLe: 0.0252,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-2222-3',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 12,
+        denThang: null,
+        tyLe: 0.028,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-726-1',
+        groupId: 'grp-qd726',
+        tenQuyDinh: 'Quyết định 726/QĐ-BHXH',
+        hieuLucTu: '2026-10',
+        hieuLucDen: null,
+        tuThang: 1,
+        denThang: null,
+        tyLe: 0.026,
+        khauTruGiamHoanTra: true,
+        nguongLechD11MoiThe: 10,
+      },
+    ];
+
+    const psTgBuf = await makeBuffer([
+      ['Mã đơn vị', 'Họ tên', 'Mã số BHXH', 'Mức lương cũ', 'Mức lương mới', 'Từ tháng năm', 'Đến tháng năm', 'Ghi chú PS', 'Ngày PS'],
+      ['BD0088A', 'A (gốc 12T QĐ2222)', 'BH01', 2340000, 0, '10/2026', '10/2026', '202610; GH', '05/10/2026'],
+      ['BD0088A', 'B (gốc 9T QĐ2222)', 'BH02', 2340000, 0, '10/2026', '10/2026', '202610; GH', '05/10/2026'],
+      ['BD0088A', 'C (gốc QĐ726)', 'BH03', 2340000, 0, '10/2026', '10/2026', '202610; GH', '05/10/2026'],
+      ['BD0088A', 'D (vắt 2 đợt)', 'BH04', 2340000, 0, '11/2026', '11/2026', '202611; GH', '05/11/2026'],
+      ['BD0088A', 'E (maQT quá cũ)', 'BH05', 2340000, 0, '10/2026', '10/2026', '202610; GH', '05/10/2026'],
+    ]);
+
+    const dstgBuf = await makeBuffer([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang', 'tyLeNsnn'],
+      // BH01: tăng T12/2025 12T -> QĐ 2222 2.8% (hsd hết 12/2026)
+      ['BD0088A', 'BH01', 'A', 2340000, '202512000001', 'TM', '202601', 12, 35],
+      // BH04: tăng T12/2025 12T -> QĐ 2222 2.8% (01-12/2026)
+      ['BD0088A', 'BH04', 'D', 2340000, '202512000001', 'TM', '202601', 12, 35],
+      // BH05: maQT quá cũ (2020) không có trong rules -> để trống chọn tay
+      ['BD0088A', 'BH05', 'E', 2340000, '202001000001', 'TM', '202601', 12, 35],
+    ]);
+
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      // BH02: tăng T04/2026 9 tháng (04-12/2026) -> QĐ 2222 2.52%
+      ['B', 'BH02', 2340000, 'BD0088A', 'TM', 35, '202604', '202604', 9, '202604000001', 'T'],
+      // BH03: tăng T10/2026 đợt 1 cho 10-12/2026 (3T) -> QĐ 726 2.6%
+      ['C', 'BH03', 2340000, 'BD0088A', 'TM', 35, '202610', '202610', 3, '202610000001', 'T'],
+      // BH04: tăng nối tiếp ở T10/2026 cho 01-12/2027 (12T) -> QĐ 726 2.6%
+      ['D', 'BH04', 2340000, 'BD0088A', 'ON', 35, '202701', '202610', 12, '202610000001', 'T'],
+      // Đợt giảm 202610000002 (cùng giảm 10-12/2026): BH01, BH02, BH03, BH05
+      ['A', 'BH01', 0, 'BD0088A', 'GH', 35, '202610', '202612', 3, '202610000002', 'G'],
+      ['B', 'BH02', 0, 'BD0088A', 'GH', 35, '202610', '202612', 3, '202610000002', 'G'],
+      ['C', 'BH03', 0, 'BD0088A', 'GH', 35, '202610', '202612', 3, '202610000002', 'G'],
+      ['E', 'BH05', 0, 'BD0088A', 'GH', 35, '202610', '202612', 3, '202610000002', 'G'],
+      // Đợt giảm 202611000001: BH04 giảm từ 11/2026 (vắt qua 11-12/2026 ở 2.8% và 01-12/2027 ở 2.6%)
+      ['D', 'BH04', 0, 'BD0088A', 'GH', 35, '202611', '202712', 14, '202611000001', 'G'],
+    ]);
+
+    const tgRes = await parseUnitPsTangGiamFile(psTgBuf, TARGET_UNIT);
+    const dstgRes = await parseUnitDstgThang12File(dstgBuf, TARGET_UNIT);
+    const d03Res = await parseUnitD03aFiles([{ name: 'D03a_2026.xlsx', buffer: d03aBuf }], TARGET_UNIT);
+
+    // Giả lập đơn vị đã nhập trước đợt giảm 2026.10.2 gồm 1 dòng gộp -4 thẻ chưa gắn thuLaoGocRuleId
+    const unitWithOldInput: DonViKyInput = {
+      ...makeBaseUnit(),
+      ky: ky2026,
+      cums: [
+        {
+          id: 'cum_old_giam',
+          stt: 1,
+          tenCum: 'Đợt 2026.10.2 (Giảm hoàn trả)',
+          uncs: [],
+          phatSinhs: [
+            {
+              id: 'ps_old_1',
+              cumId: 'cum_old_giam',
+              nguon: 'NAM_NAY',
+              namPs: 2026,
+              thangPs: 10,
+              dotPs: 2,
+              loaiPs: 'Giảm hoàn trả',
+              mucDongId: muc65Ky26.id,
+              soLuong: -4,
+              tuThang: 10,
+              tuNam: 2026,
+              denThang: 12,
+              denNam: 2026,
+            },
+          ],
+        },
+      ],
+    };
+
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: d03Res.rows,
+      psTangGiamRows: tgRes.rows,
+      dstgThang12Rows: dstgRes.rows,
+      unit: unitWithOldInput,
+      mucDongs: [muc65Ky26],
+      thuLaoRules: rules,
+    });
+
+    // Đợt 2026.10.2 phải được tách thành 4 nhóm riêng (tl-2222-3, tl-2222-2, tl-726-1, và UNMATCHED cho BH05)
+    const dot10Groups = analysis.groups.filter(
+      (g) => g.namPs === 2026 && g.thangPs === 10 && g.dotPs === 2 && g.loaiPs === 'Giảm hoàn trả'
+    );
+    expect(dot10Groups).toHaveLength(4);
+    expect(dot10Groups.map((g) => g.thuLaoGocRuleId).sort()).toEqual([
+      'tl-2222-2',
+      'tl-2222-3',
+      'tl-726-1',
+      undefined,
+    ]);
+    const unmatched = dot10Groups.find((g) => g.thuLaoGocRuleId === undefined);
+    expect(unmatched?.thuLaoGocUnmatched).toBe(true);
+    // Đợt 2026.10.2 trùng tổng tiền với ps_old_1 (-4 thẻ) -> cả 4 nhóm phải blocked_duplicate & tạo 1 recoveryUpgrade
+    expect(dot10Groups.every((g) => g.status === 'blocked_duplicate')).toBe(true);
+    expect(analysis.recoveryUpgrades).toHaveLength(1);
+    expect(analysis.recoveryUpgrades[0]?.cumId).toBe('cum_old_giam');
+    expect(analysis.recoveryUpgrades[0]?.replacementGroups).toHaveLength(4);
+
+    // Đợt 2026.11.1 (BH04) phải tự tách thành 2 đoạn: 11-12/2026 (tl-2222-3) và 01-12/2027 (tl-726-1)
+    const dot11Groups = analysis.groups.filter(
+      (g) => g.namPs === 2026 && g.thangPs === 11 && g.dotPs === 1 && g.loaiPs === 'Giảm hoàn trả'
+    );
+    expect(dot11Groups).toHaveLength(2);
+    expect(dot11Groups[0]).toMatchObject({
+      tuThang: 11,
+      tuNam: 2026,
+      denThang: 12,
+      denNam: 2026,
+      soLuong: -1,
+      thuLaoGocRuleId: 'tl-2222-3',
+      status: 'ready',
+    });
+    expect(dot11Groups[1]).toMatchObject({
+      tuThang: 1,
+      tuNam: 2027,
+      denThang: 12,
+      denNam: 2027,
+      soLuong: -1,
+      thuLaoGocRuleId: 'tl-726-1',
+      status: 'ready',
+    });
   });
 });

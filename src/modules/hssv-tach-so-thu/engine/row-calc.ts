@@ -140,6 +140,39 @@ export function resolveThuLaoRule(
   });
 }
 
+export function formatThuLaoPercent(tyLe: number): string {
+  return `${String(Number((tyLe * 100).toFixed(4))).replace('.', ',')}%`;
+}
+
+export function formatThuLaoRuleOptionLabel(rule: ThuLaoRuleConfig): string {
+  const pct = formatThuLaoPercent(rule.tyLe);
+  const rangeText =
+    rule.denThang === null
+      ? rule.tuThang <= 1
+        ? 'mọi kỳ hạn'
+        : `từ ${rule.tuThang} tháng trở lên`
+      : `${rule.tuThang}–${rule.denThang} tháng`;
+  return `${rule.tenQuyDinh} • ${rangeText} (${pct})`;
+}
+
+export function formatThuLaoRuleShortBadge(rule: ThuLaoRuleConfig): string {
+  const pct = formatThuLaoPercent(rule.tyLe);
+  const shortName = rule.tenQuyDinh
+    .replace(/\/.*$/, '')
+    .replace(/quyết\s+định\s+/i, 'QĐ ')
+    .trim();
+  return `${pct} • ${shortName || rule.tenQuyDinh}`;
+}
+
+export function isPhatSinhGiamHoanTra(
+  loaiPs: string,
+  phatSinhTypes?: ReadonlyArray<PhatSinhTypeConfig>
+): boolean {
+  const psTypeConfig = phatSinhTypes?.find((t) => t.tenLoai === loaiPs);
+  if (psTypeConfig) return Boolean(psTypeConfig.isGiamHoanTra);
+  return loaiPs === 'Giảm hoàn trả';
+}
+
 /**
  * Kiểm tra tại tháng/năm `effectiveDate`, loại `Giảm hoàn trả` có phải thu hồi thù lao không.
  */
@@ -239,6 +272,7 @@ export function calculatePhatSinhRow(
       ? `${input.namPs}-${String(input.thangPs).padStart(2, '0')}`
       : effectiveDate;
   const psTypeConfig = phatSinhTypes?.find((t) => t.tenLoai === input.loaiPs);
+  const isGiamHoanTraRow = isPhatSinhGiamHoanTra(input.loaiPs, phatSinhTypes);
   const khauTruGiamHoanTra = isGiamHoanTraDeducted(thuLaoRules, rowEffectiveYm);
   const eligibleTypeForThuLao = psTypeConfig
     ? psTypeConfig.tinhThuLao && (!psTypeConfig.isGiamHoanTra || khauTruGiamHoanTra)
@@ -256,11 +290,17 @@ export function calculatePhatSinhRow(
   let tyLeThuLao = 0;
   let thuLao1The = 0;
   let thuLaoTinhToan = 0;
+  let thuLaoRuleIdApplied: string | undefined;
 
   if (shouldCalcThuLao) {
     soThangTinhThuLao = tongSoThang;
-    const rule = resolveThuLaoRule(thuLaoRules, rowEffectiveYm, soThangTinhThuLao);
+    const rule =
+      isGiamHoanTraRow && khauTruGiamHoanTra && input.thuLaoGocRuleId
+        ? thuLaoRules.find((r) => r.id === input.thuLaoGocRuleId) ??
+          resolveThuLaoRule(thuLaoRules, rowEffectiveYm, soThangTinhThuLao)
+        : resolveThuLaoRule(thuLaoRules, rowEffectiveYm, soThangTinhThuLao);
     if (rule) {
+      thuLaoRuleIdApplied = rule.id;
       tyLeThuLao = rule.tyLe;
       // Quy tắc 2.3: Làm tròn ROUND trên tiền thù lao của 1 thẻ trước, sau đó nhân số thẻ
       const rawOneCard = new Decimal(mucDong.donGiaDt)
@@ -270,6 +310,8 @@ export function calculatePhatSinhRow(
       thuLaoTinhToan = new Decimal(thuLao1The).times(input.soLuong).toNumber();
     }
   }
+  const isMissingThuLaoGoc =
+    shouldCalcThuLao && isGiamHoanTraRow && khauTruGiamHoanTra && !input.thuLaoGocRuleId;
 
   // Logic CSSKBĐ năm Y1 (Mục 3.1):
   // Chỉ tính số thu tương ứng với HSD các tháng rơi trong đúng năm Y1 (không tính < Y1)
@@ -335,6 +377,8 @@ export function calculatePhatSinhRow(
     thuLao1The,
     thuLaoTinhToan,
     khauTruGiamHoanTra,
+    thuLaoRuleIdApplied,
+    isMissingThuLaoGoc,
     soThangDuDkCsskbd,
     canCuCsskbdY1,
     canCuCsskbdGoc,

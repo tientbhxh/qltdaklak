@@ -1260,4 +1260,137 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
     expect(adj6Summary.slNamTruocNsY1).toBe(base6Summary.slNamTruocNsY1 + 40000);
     expect(adj6Summary.canCuCsskbdNamTruoc).toBe(base6Summary.canCuCsskbdNamTruoc + 60000);
   });
+
+  it('tính thu hồi thù lao cho Giảm hoàn trả theo thuLaoGocRuleId (tổng quát cho mọi QĐ trong tương lai)', () => {
+    const ky2026: KyBaoCao = {
+      id: 'ky-2026',
+      maKy: '2026-2027',
+      namHienTai: 2026,
+      namSau: 2027,
+      trangThai: 'open',
+    };
+    const muc45 = { ...MUC_45_55, kyId: ky2026.id }; // donGiaDt = 47.385
+    const futureRules: ThuLaoRuleConfig[] = [
+      {
+        id: 'tl-2222-1',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 1,
+        denThang: 5,
+        tyLe: 0.021,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-2222-2',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 6,
+        denThang: 11,
+        tyLe: 0.0252,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-2222-3',
+        groupId: 'grp-qd2222',
+        tenQuyDinh: 'Quyết định 2222/QĐ-BHXH',
+        hieuLucTu: '2022-10',
+        hieuLucDen: '2026-09',
+        tuThang: 12,
+        denThang: null,
+        tyLe: 0.028,
+        khauTruGiamHoanTra: false,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-726-1',
+        groupId: 'grp-qd726',
+        tenQuyDinh: 'Quyết định 726/QĐ-BHXH',
+        hieuLucTu: '2026-10',
+        hieuLucDen: '2027-12',
+        tuThang: 1,
+        denThang: null,
+        tyLe: 0.026,
+        khauTruGiamHoanTra: true,
+        nguongLechD11MoiThe: 10,
+      },
+      {
+        id: 'tl-9999-1',
+        groupId: 'grp-qd9999',
+        tenQuyDinh: 'Quyết định 9999/QĐ-BHXH (tương lai)',
+        hieuLucTu: '2028-01',
+        hieuLucDen: null,
+        tuThang: 1,
+        denThang: null,
+        tyLe: 0.03,
+        khauTruGiamHoanTra: true,
+        nguongLechD11MoiThe: 10,
+      },
+    ];
+
+    const baseRow = {
+      id: 'giam-1',
+      nguon: 'NAM_NAY' as const,
+      thangPs: 10,
+      namPs: 2026,
+      dotPs: 2,
+      loaiPs: 'Giảm hoàn trả' as const,
+      mucDongId: muc45.id,
+      soLuong: -1,
+      tuThang: 10,
+      tuNam: 2026,
+      denThang: 12,
+      denNam: 2026, // 3 tháng: 3 * 47.385 = 142.155
+    };
+
+    // 1. Giảm 3 tháng nhưng trước đó tăng 12 tháng theo QĐ 2222 -> thu hồi 2,8% => ROUND(142.155 * 0.028) = 3.980 * (-1) = -3.980
+    const res28 = calculatePhatSinhRow(
+      { ...baseRow, thuLaoGocRuleId: 'tl-2222-3' },
+      { ky: ky2026, mucDong: muc45, csskbdThang: ALL_12_MONTHS, thuLaoRules: futureRules, effectiveDate: '2026-10-15' }
+    );
+    expect(res28.tyLeThuLao).toBe(0.028);
+    expect(res28.thuLaoTinhToan).toBe(-3980);
+    expect(res28.isMissingThuLaoGoc).toBe(false);
+
+    // 2. Trước đó tăng 6-11 tháng theo QĐ 2222 -> thu hồi 2,52% => ROUND(142.155 * 0.0252) = 3.582 * (-1) = -3.582
+    const res252 = calculatePhatSinhRow(
+      { ...baseRow, thuLaoGocRuleId: 'tl-2222-2' },
+      { ky: ky2026, mucDong: muc45, csskbdThang: ALL_12_MONTHS, thuLaoRules: futureRules, effectiveDate: '2026-10-15' }
+    );
+    expect(res252.tyLeThuLao).toBe(0.0252);
+    expect(res252.thuLaoTinhToan).toBe(-3582);
+
+    // 3. Tăng mới theo QĐ 726 -> thu hồi 2,6% => ROUND(142.155 * 0.026) = 3.696 * (-1) = -3.696
+    const res26 = calculatePhatSinhRow(
+      { ...baseRow, thuLaoGocRuleId: 'tl-726-1' },
+      { ky: ky2026, mucDong: muc45, csskbdThang: ALL_12_MONTHS, thuLaoRules: futureRules, effectiveDate: '2026-10-15' }
+    );
+    expect(res26.tyLeThuLao).toBe(0.026);
+    expect(res26.thuLaoTinhToan).toBe(-3696);
+
+    // 4. Dòng cũ chưa gắn thuLaoGocRuleId -> tạm tính 2,6% theo tháng giảm và đánh dấu isMissingThuLaoGoc = true
+    const resMissing = calculatePhatSinhRow(baseRow, {
+      ky: ky2026,
+      mucDong: muc45,
+      csskbdThang: ALL_12_MONTHS,
+      thuLaoRules: futureRules,
+      effectiveDate: '2026-10-15',
+    });
+    expect(resMissing.tyLeThuLao).toBe(0.026);
+    expect(resMissing.thuLaoTinhToan).toBe(-3696);
+    expect(resMissing.isMissingThuLaoGoc).toBe(true);
+
+    // 5. Trong tương lai (02/2028 dưới QĐ 9999 = 3%), giảm thẻ từng tăng dưới QĐ 726 -> thu hồi theo đúng QĐ 726 (2,6%)
+    const resFuture = calculatePhatSinhRow(
+      { ...baseRow, namPs: 2028, thangPs: 2, tuNam: 2028, tuThang: 2, denNam: 2028, denThang: 4, thuLaoGocRuleId: 'tl-726-1' },
+      { ky: ky2026, mucDong: muc45, csskbdThang: ALL_12_MONTHS, thuLaoRules: futureRules, effectiveDate: '2028-02-15' }
+    );
+    expect(resFuture.tyLeThuLao).toBe(0.026);
+    expect(resFuture.thuLaoTinhToan).toBe(-3696);
+  });
 });

@@ -71,6 +71,8 @@ export interface PhatSinhInput {
   khongChiThuLao?: boolean;
   lyDoKhongChi?: LyDoKhongChiThuLao;
   chiTietKhongChi?: string;
+  /** ID quy định thù lao gốc (tham chiếu ThuLaoRuleConfig) để tính thu hồi cho Giảm hoàn trả */
+  thuLaoGocRuleId?: string;
   lyDoChenhLech?: string;
   ghiChu?: string;
 }
@@ -199,6 +201,10 @@ export interface PhatSinhCalcResult {
   thuLao1The: number; // Đã ROUND(..., 0) trên 1 thẻ
   thuLaoTinhToan: number; // = thuLao1The * soLuong
   khauTruGiamHoanTra: boolean;
+  /** ID quy định thù lao thực tế đã áp dụng để tính thuLaoTinhToan */
+  thuLaoRuleIdApplied?: string;
+  /** True nếu là dòng Giảm hoàn trả ở giai đoạn có thu hồi nhưng chưa gắn mức thù lao gốc */
+  isMissingThuLaoGoc?: boolean;
 
   // CSSKBĐ năm Y1 (chỉ tính các tháng rơi trong đúng năm Y1)
   soThangDuDkCsskbd: number;

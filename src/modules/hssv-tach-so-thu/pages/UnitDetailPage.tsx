@@ -13,6 +13,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  Split,
   Trash2,
   Unlock,
   X,
@@ -26,6 +27,13 @@ import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
 import { calculateAdjustment } from '../engine/cum-calc';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
+import {
+  formatThuLaoPercent,
+  formatThuLaoRuleOptionLabel,
+  formatThuLaoRuleShortBadge,
+  isGiamHoanTraDeducted,
+  isPhatSinhGiamHoanTra,
+} from '../engine/row-calc';
 import { useAppStore } from '../store/app-store';
 import type {
   AdjustmentCalcResult,
@@ -60,6 +68,7 @@ interface EditingPsDraft {
   khongChiThuLao: boolean;
   lyDoKhongChi?: LyDoKhongChiThuLao;
   chiTietKhongChi: string;
+  thuLaoGocRuleId: string;
 }
 
 interface EditingUncDraft {
@@ -421,6 +430,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     movePhatSinhToCum,
     appendImportedUncs,
     appendImportedPhatSinhRows,
+    replaceGiamHoanTraRecoveryRows,
     updateCsskbdMonths,
     updateUnitManualFields,
     updateD11Annotation,
@@ -442,6 +452,10 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
   const activePsTypes = useMemo(
     () => state.phatSinhTypes.filter((t) => t.isActive),
     [state.phatSinhTypes]
+  );
+  const thuLaoRuleMap = useMemo(
+    () => new Map(state.thuLaoRules.map((r) => [r.id, r])),
+    [state.thuLaoRules]
   );
   const reasonsByCat = useMemo(
     () => ({
@@ -483,6 +497,14 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
   const [editingUnc, setEditingUnc] = useState<EditingUncDraft | null>(null);
   const [uncEditError, setUncEditError] = useState<string | null>(null);
   const [uncPickerDotId, setUncPickerDotId] = useState<string | null>(null);
+  const [splitPsState, setSplitPsState] = useState<{
+    cumId: string;
+    ps: PhatSinhInput;
+    remainRuleId: string;
+    splitCount: string;
+    splitRuleId: string;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     setEditingPs(null);
@@ -490,6 +512,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     setEditingUnc(null);
     setUncEditError(null);
     setUncPickerDotId(null);
+    setSplitPsState(null);
     setCollapsedDotIds({});
   }, [maDonVi, activeKy.id]);
 
@@ -582,6 +605,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
       khongChiThuLao: Boolean(ps.khongChiThuLao),
       lyDoKhongChi: ps.lyDoKhongChi,
       chiTietKhongChi: ps.chiTietKhongChi ?? '',
+      thuLaoGocRuleId: ps.thuLaoGocRuleId ?? '',
     });
   };
 
@@ -657,6 +681,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
       return;
     }
 
+    const rowYm = `${namPs}-${String(thangPs).padStart(2, '0')}`;
+    const isGiamRecovery =
+      isPhatSinhGiamHoanTra(editingPs.loaiPs, state.phatSinhTypes) &&
+      isGiamHoanTraDeducted(state.thuLaoRules, rowYm) &&
+      !editingPs.khongChiThuLao;
+
     const next = dot.phatSinhs.map((x, i) =>
       i === pIdx
         ? {
@@ -678,6 +708,10 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
             chiTietKhongChi: editingPs.khongChiThuLao
               ? editingPs.chiTietKhongChi.trim() || undefined
               : undefined,
+            thuLaoGocRuleId:
+              isGiamRecovery && editingPs.thuLaoGocRuleId
+                ? editingPs.thuLaoGocRuleId
+                : undefined,
           }
         : x
     );
@@ -1278,8 +1312,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
           editable={editable}
           separator={sep}
           activeMucDongs={activeMucDongs}
+          thuLaoRules={state.thuLaoRules}
           onAppendUncs={(uncs) => appendImportedUncs(maDonVi, uncs)}
           onAppendPhatSinhs={(rows) => appendImportedPhatSinhRows(maDonVi, rows)}
+          onReplaceGiamHoanTraRecoveryRows={(upgrades) =>
+            replaceGiamHoanTraRecoveryRows(maDonVi, upgrades)
+          }
         />
       )}
 
@@ -2266,7 +2304,64 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                 {formatCurrency(calc?.tienNsTongGopY2 ?? 0, sep)}
                               </td>
                               <td className="tabular-nums bg-slate-50/70 p-1.5 text-right font-semibold text-slate-900">
-                                {formatCurrency(calc?.thuLaoTinhToan ?? 0, sep)}
+                                {isEditing ? (
+                                  (() => {
+                                    const editYm = `${editingPs.namPs.trim()}-${editingPs.thangPs.trim().padStart(2, '0')}`;
+                                    const showRecoverySelect =
+                                      isPhatSinhGiamHoanTra(
+                                        editingPs.loaiPs,
+                                        state.phatSinhTypes
+                                      ) &&
+                                      /^\d{4}-(0[1-9]|1[0-2])$/.test(editYm) &&
+                                      isGiamHoanTraDeducted(state.thuLaoRules, editYm) &&
+                                      !editingPs.khongChiThuLao;
+                                    return showRecoverySelect ? (
+                                      <select
+                                        value={editingPs.thuLaoGocRuleId}
+                                        onChange={(e) =>
+                                          setEditingPs((cur) =>
+                                            cur ? { ...cur, thuLaoGocRuleId: e.target.value } : null
+                                          )
+                                        }
+                                        title="Chọn mức thù lao thu hồi theo đợt tăng gốc"
+                                        className="max-w-[170px] rounded border border-sky-400 bg-white px-1 py-0.5 text-[11px] font-medium text-slate-800"
+                                      >
+                                        <option value="">Mặc định theo tháng giảm</option>
+                                        {state.thuLaoRules.map((rule) => (
+                                          <option key={rule.id} value={rule.id}>
+                                            {formatThuLaoRuleOptionLabel(rule)}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <span>{formatCurrency(calc?.thuLaoTinhToan ?? 0, sep)}</span>
+                                    );
+                                  })()
+                                ) : (
+                                  <>
+                                    <div>{formatCurrency(calc?.thuLaoTinhToan ?? 0, sep)}</div>
+                                    {calc &&
+                                      !ps.khongChiThuLao &&
+                                      calc.khauTruGiamHoanTra &&
+                                      isPhatSinhGiamHoanTra(ps.loaiPs, state.phatSinhTypes) &&
+                                      (ps.thuLaoGocRuleId && thuLaoRuleMap.get(ps.thuLaoGocRuleId) ? (
+                                        <div className="mt-0.5 text-[10px] font-medium text-sky-700">
+                                          {formatThuLaoRuleShortBadge(
+                                            thuLaoRuleMap.get(ps.thuLaoGocRuleId)!
+                                          )}
+                                        </div>
+                                      ) : calc.isMissingThuLaoGoc ? (
+                                        <div className="mt-0.5">
+                                          <span
+                                            className="inline-block rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-800"
+                                            title="Dòng Giảm hoàn trả thuộc giai đoạn thu hồi nhưng chưa xác định mức thù lao gốc (đang tạm tính theo mức tháng giảm). Bấm Sửa, Tách hoặc Cập nhật ở Tab Import."
+                                          >
+                                            Tạm tính {formatThuLaoPercent(calc.tyLeThuLao)} — chưa rõ gốc
+                                          </span>
+                                        </div>
+                                      ) : null)}
+                                  </>
+                                )}
                               </td>
                               <td className="tabular-nums bg-slate-50/70 p-1.5 text-right font-semibold text-slate-900">
                                 {formatCurrency(csskbdRow, sep)}
@@ -2377,6 +2472,30 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                       >
                                         <Pencil className="h-3 w-3" /> Sửa
                                       </button>
+                                      {isPhatSinhGiamHoanTra(ps.loaiPs, state.phatSinhTypes) &&
+                                        Boolean(calc?.khauTruGiamHoanTra) &&
+                                        Math.abs(ps.soLuong) >= 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSplitPsState({
+                                                cumId: dot.id,
+                                                ps,
+                                                remainRuleId: ps.thuLaoGocRuleId ?? '',
+                                                splitCount: '1',
+                                                splitRuleId:
+                                                  ps.thuLaoGocRuleId ??
+                                                  state.thuLaoRules[0]?.id ??
+                                                  '',
+                                                error: null,
+                                              })
+                                            }
+                                            title="Tách dòng Giảm hoàn trả thành 2 mức thù lao khác nhau"
+                                            className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                          >
+                                            <Split className="h-3 w-3" /> Tách
+                                          </button>
+                                        )}
                                       {unit.cums.length > 1 && (
                                         <select
                                           value=""
@@ -3301,6 +3420,188 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 );
               }}
             />
+          );
+        })()}
+
+      {splitPsState &&
+        (() => {
+          const targetDot = unit.cums.find((c) => c.id === splitPsState.cumId);
+          if (!targetDot) return null;
+          const absTotal = Math.abs(splitPsState.ps.soLuong);
+          const sign = splitPsState.ps.soLuong < 0 ? -1 : 1;
+          const parsedSplit = Number(splitPsState.splitCount.trim());
+          const validSplit =
+            Number.isInteger(parsedSplit) && parsedSplit >= 1 && parsedSplit < absTotal;
+          const remainAbs = validSplit ? absTotal - parsedSplit : 0;
+
+          const confirmSplit = () => {
+            if (!validSplit) {
+              setSplitPsState((cur) =>
+                cur
+                  ? {
+                      ...cur,
+                      error: `Số thẻ tách ra phải là số nguyên từ 1 đến ${absTotal - 1}.`,
+                    }
+                  : null
+              );
+              return;
+            }
+            const nextPhSinhs: PhatSinhInput[] = [];
+            for (const item of targetDot.phatSinhs) {
+              if (item.id !== splitPsState.ps.id) {
+                nextPhSinhs.push(item);
+                continue;
+              }
+              nextPhSinhs.push({
+                ...item,
+                soLuong: remainAbs * sign,
+                thuLaoGocRuleId: splitPsState.remainRuleId || undefined,
+              });
+              nextPhSinhs.push({
+                ...item,
+                id: `ps_split_${Date.now().toString(36)}`,
+                soLuong: parsedSplit * sign,
+                thuLaoGocRuleId: splitPsState.splitRuleId || undefined,
+              });
+            }
+            upsertCum(maDonVi, { ...targetDot, phatSinhs: nextPhSinhs });
+            setSplitPsState(null);
+          };
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h4 className="text-sm font-bold text-slate-900">
+                    Tách dòng Giảm hoàn trả theo mức thù lao thu hồi
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setSplitPsState(null)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="mt-3 space-y-3 text-xs text-slate-700">
+                  <div className="rounded-lg bg-slate-50 p-2.5">
+                    <div>
+                      Đợt PS:{' '}
+                      <strong className="font-mono text-sky-900">
+                        {splitPsState.ps.namPs}.{String(splitPsState.ps.thangPs).padStart(2, '0')}.
+                        {splitPsState.ps.dotPs}
+                      </strong>{' '}
+                      ({splitPsState.ps.tuThang}/{splitPsState.ps.tuNam} →{' '}
+                      {splitPsState.ps.denThang}/{splitPsState.ps.denNam})
+                    </div>
+                    <div className="mt-0.5">
+                      Tổng số thẻ hiện có: <strong>{formatCurrency(splitPsState.ps.soLuong, sep)}</strong>
+                    </div>
+                  </div>
+
+                  {splitPsState.error && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                      {splitPsState.error}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+                    <div className="font-semibold text-slate-900">
+                      Dòng giữ lại ({validSplit ? formatCurrency(remainAbs * sign, sep) : '—'} thẻ)
+                    </div>
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] text-slate-600">
+                        Mức thù lao thu hồi
+                      </span>
+                      <select
+                        value={splitPsState.remainRuleId}
+                        onChange={(e) =>
+                          setSplitPsState((cur) =>
+                            cur ? { ...cur, remainRuleId: e.target.value, error: null } : null
+                          )
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                      >
+                        <option value="">Mặc định theo tháng giảm</option>
+                        {state.thuLaoRules.map((rule) => (
+                          <option key={rule.id} value={rule.id}>
+                            {formatThuLaoRuleOptionLabel(rule)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
+                    <div className="font-semibold text-amber-950">Dòng mới tách ra</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="block">
+                        <span className="mb-1 block text-[11px] text-slate-600">
+                          Số thẻ tách (1–{absTotal - 1})
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={absTotal - 1}
+                          value={splitPsState.splitCount}
+                          onChange={(e) =>
+                            setSplitPsState((cur) =>
+                              cur ? { ...cur, splitCount: e.target.value, error: null } : null
+                            )
+                          }
+                          className="tabular-nums w-full rounded border border-amber-300 bg-white px-2 py-1.5 text-right font-semibold"
+                        />
+                      </label>
+                      <label className="col-span-2 block">
+                        <span className="mb-1 block text-[11px] text-slate-600">
+                          Mức thù lao thu hồi
+                        </span>
+                        <select
+                          value={splitPsState.splitRuleId}
+                          onChange={(e) =>
+                            setSplitPsState((cur) =>
+                              cur ? { ...cur, splitRuleId: e.target.value, error: null } : null
+                            )
+                          }
+                          className="w-full rounded border border-amber-300 bg-white px-2 py-1.5"
+                        >
+                          <option value="">Mặc định theo tháng giảm</option>
+                          {state.thuLaoRules.map((rule) => (
+                            <option key={rule.id} value={rule.id}>
+                              {formatThuLaoRuleOptionLabel(rule)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    {validSplit && (
+                      <div className="text-[11px] text-amber-900">
+                        Số lượng ghi vào dòng mới:{' '}
+                        <strong>{formatCurrency(parsedSplit * sign, sep)} thẻ</strong>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSplitPsState(null)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmSplit}
+                    className="rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
+                  >
+                    Xác nhận tách dòng
+                  </button>
+                </div>
+              </div>
+            </div>
           );
         })()}
     </div>
