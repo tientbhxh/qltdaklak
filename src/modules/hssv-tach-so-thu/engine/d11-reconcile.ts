@@ -7,8 +7,10 @@ import type {
 } from '../types';
 
 /**
- * Chuẩn hóa chuỗi đợt phát sinh từ TST (VD: "2025.01.000028")
- * sang bộ (namPs, thangPs, dotPs) và dotKey chuẩn ("2025.1.28").
+ * Chuẩn hóa chuỗi đợt phát sinh từ TST:
+ * - Dạng có dấu chấm: "2025.01.000028"
+ * - Dạng 12 chữ số xuất từ TST (cột Z mẫu D11a-TS): "202610000001"
+ * sang bộ (namPs, thangPs, dotPs) và dotKey chuẩn ("2026.10.1").
  */
 export function normalizeDotPhatSinh(rawDot: string): {
   namPs: number;
@@ -16,22 +18,50 @@ export function normalizeDotPhatSinh(rawDot: string): {
   dotPs: number;
   dotKey: string;
 } {
-  const parts = rawDot.trim().split('.');
-  if (parts.length !== 3) {
+  const cleaned = rawDot.trim();
+  let namPs: number;
+  let thangPs: number;
+  let dotPs: number;
+
+  if (cleaned.includes('.')) {
+    const parts = cleaned.split('.');
+    if (parts.length !== 3 || parts.some((p) => !/^\d+$/.test(p))) {
+      throw new Error(`Định dạng đợt phát sinh không hợp lệ: "${rawDot}"`);
+    }
+    namPs = Number(parts[0]);
+    thangPs = Number(parts[1]);
+    dotPs = Number(parts[2]);
+  } else if (/^\d{7,14}$/.test(cleaned)) {
+    namPs = Number(cleaned.slice(0, 4));
+    thangPs = Number(cleaned.slice(4, 6));
+    dotPs = Number(cleaned.slice(6));
+  } else {
     throw new Error(`Định dạng đợt phát sinh không hợp lệ: "${rawDot}"`);
   }
-  const namPs = Number(parts[0]);
-  const thangPs = Number(parts[1]);
-  const dotPs = Number(parts[2]);
-  if (!Number.isInteger(namPs) || !Number.isInteger(thangPs) || !Number.isInteger(dotPs)) {
+
+  if (
+    !Number.isInteger(namPs) ||
+    !Number.isInteger(thangPs) ||
+    !Number.isInteger(dotPs) ||
+    namPs < 2000 ||
+    namPs > 2100 ||
+    thangPs < 1 ||
+    thangPs > 12 ||
+    dotPs < 1
+  ) {
     throw new Error(`Định dạng số đợt phát sinh không hợp lệ: "${rawDot}"`);
   }
+
   return {
     namPs,
     thangPs,
     dotPs,
     dotKey: `${namPs}.${thangPs}.${dotPs}`,
   };
+}
+
+export function formatDotPhatSinh(namPs: number, thangPs: number, dotPs: number): string {
+  return `${namPs}.${String(thangPs).padStart(2, '0')}.${String(dotPs).padStart(6, '0')}`;
 }
 
 export function buildDotKey(namPs: number, thangPs: number, dotPs: number): string {

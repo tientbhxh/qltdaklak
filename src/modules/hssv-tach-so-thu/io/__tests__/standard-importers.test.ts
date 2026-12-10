@@ -1,10 +1,11 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import type { DonVi, KyBaoCao, MucDongConfig } from '@core/types';
-import { mergeD11RecordsForUnit } from '../../engine/d11-reconcile';
+import { mergeD11RecordsForUnit, normalizeDotPhatSinh } from '../../engine/d11-reconcile';
 import type { DonViKyInput } from '../../types';
 import {
   importStandardC12Validated,
+  importStandardD11FilesValidated,
   importStandardD11Validated,
   importStandardDaChiThuLaoValidated,
   importStandardDaTrichCsskbdValidated,
@@ -399,5 +400,244 @@ describe('standard-importers validated workflows', () => {
     expect(res.previewRows[1]?.cells.maDonVi).toBe('AL0001Z');
     expect(res.previewRows[2]?.status).toBe('error');
     expect(res.previewRows[3]?.status).toBe('error');
+  });
+
+  it('normalizes 12-digit TST dot codes and rejects invalid months', () => {
+    expect(normalizeDotPhatSinh('202610000001')).toEqual({
+      namPs: 2026,
+      thangPs: 10,
+      dotPs: 1,
+      dotKey: '2026.10.1',
+    });
+    expect(normalizeDotPhatSinh('202601000015')).toEqual({
+      namPs: 2026,
+      thangPs: 1,
+      dotPs: 15,
+      dotKey: '2026.1.15',
+    });
+    expect(() => normalizeDotPhatSinh('202613000001')).toThrow();
+    expect(() => normalizeDotPhatSinh('202610')).toThrow();
+  });
+
+  it('imports multiple TST D11a-TS files (Row 7 unit, Col O/Y comma text with negative Y, Col Z 12-digit batch) and reconciles diffs', async () => {
+    const buildTstD11Buffer = async (
+      unitLine: string,
+      dataRows: Array<{ stt: number; maBhxh: string; colO?: string; colY?: string; colZ: string }>,
+      totalO = '0',
+      totalY = '0'
+    ): Promise<ArrayBuffer> => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('d11-TS-chi-tiet');
+      ws.getCell(2, 21).value = 'Mẫu D11-TS';
+      ws.mergeCells(2, 21, 2, 26);
+      ws.getCell(4, 1).value = 'BẢNG CHI TIẾT SỐ PHẢI CHI THÙ LAO ĐẠI LÝ THU';
+      ws.getCell(7, 1).value = unitLine;
+      ws.mergeCells(7, 1, 7, 26);
+      ws.getCell(8, 6).value = 'Phải chi thù lao';
+      ws.getCell(8, 16).value = 'Thu hồi thù lao';
+      ws.getCell(8, 26).value = 'Ghi chú';
+      ws.getCell(9, 15).value = 'Tổng số tiền phải chi thù lao';
+      ws.getCell(9, 25).value = 'Tổng số tiền phải thu hồi thù lao';
+      ws.getCell(11, 1).value = 'A';
+      ws.getCell(11, 4).value = '1';
+      ws.getCell(11, 15).value = '11=6+9';
+      ws.getCell(11, 25).value = '20=15+18';
+      ws.getCell(11, 26).value = '21';
+
+      let r = 12;
+      for (const item of dataRows) {
+        ws.getCell(r, 1).value = item.stt;
+        ws.getCell(r, 4).value = item.maBhxh;
+        if (item.colO !== undefined) ws.getCell(r, 15).value = item.colO;
+        if (item.colY !== undefined) ws.getCell(r, 25).value = item.colY;
+        ws.getCell(r, 26).value = item.colZ;
+        r++;
+      }
+      // Dòng Tổng cộng cuối bảng (phải bị bỏ qua)
+      ws.getCell(r, 1).value = 'Tổng cộng';
+      ws.getCell(r, 15).value = totalO;
+      ws.getCell(r, 25).value = totalY;
+      return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+    };
+
+    const donVis: DonVi[] = [
+      ...SAMPLE_DON_VIS,
+      {
+        maDonVi: 'BD0002B',
+        maDonViMoi: '6001326842SN0000002',
+        tenDonVi: 'Trường THPT B',
+        trangThai: 'active',
+      },
+      {
+        maDonVi: 'LOCK01',
+        maDonViMoi: '6001326842SN7777777',
+        tenDonVi: 'Trường Đã Khóa',
+        trangThai: 'active',
+      },
+    ];
+
+    const ky: KyBaoCao = {
+      id: 'ky_2026',
+      maKy: '2026',
+      namHienTai: 2026,
+      namSau: 2027,
+      trangThai: 'open',
+      slNamTruocMode: 'import',
+    };
+    const makeUnitKy = (maDonVi: string, trangThai: 'draft' | 'locked', d11Records: DonViKyInput['d11Records']): DonViKyInput => ({
+      ky,
+      maDonVi,
+      maDonViMoi: donVis.find((d) => d.maDonVi === maDonVi)?.maDonViMoi,
+      tenDonVi: donVis.find((d) => d.maDonVi === maDonVi)?.tenDonVi ?? maDonVi,
+      csskbdThang: Array<boolean>(12).fill(true),
+      tyLeCsskbd: 0.05,
+      csskbdTreEmNoiTinh: 0,
+      csskbdTreEmNgoaiTinh: 0,
+      csskbdKhacNoiTinh: 0,
+      csskbdKhacNgoaiTinh: 0,
+      csskbdDaChi: 0,
+      thuLaoDaChi: 0,
+      thuLaoDieuChinh: 0,
+      trangThai,
+      cums: [],
+      slNamTruoc: [],
+      d11Records,
+      c12Imports: [],
+    });
+
+    const existingUnits: DonViKyInput[] = [
+      makeUnitKy('AL0001Z', 'draft', [
+        {
+          id: 'old-dot1',
+          maDonVi: 'AL0001Z',
+          dotGoc: '2026.10.000001',
+          namPs: 2026,
+          thangPs: 10,
+          dotPs: 1,
+          thuLaoD11: 1450000, // sẽ đổi thành 1455837 -> Đổi số tiền, phải giữ giải trình
+          nguyenNhanOnlyD11: 'Khác',
+          thuyetMinh: 'Giải trình đợt 1 cần giữ lại',
+        },
+        {
+          id: 'old-dot9',
+          maDonVi: 'AL0001Z',
+          dotGoc: '2026.09.000009',
+          namPs: 2026,
+          thangPs: 9,
+          dotPs: 9,
+          thuLaoD11: 500000, // Chỉ có trên hệ thống
+        },
+      ]),
+      makeUnitKy('BD0002B', 'draft', []),
+      makeUnitKy('LOCK01', 'locked', []),
+    ];
+
+    // File 1: đơn vị AL0001Z (nhận diện qua Mã ĐV mới tại dòng 7)
+    const file1 = await buildTstD11Buffer(
+      'Mã đơn vị: 6001326842SN6624169; Tên đơn vị: Trường Đại học Tây Nguyên',
+      [
+        { stt: 1, maBhxh: '066320009484', colO: '1,434,524', colZ: '202610000001' },
+        { stt: 2, maBhxh: '066320009485', colO: '19,981', colZ: '202610000001' },
+        // Cùng 1 dòng có cả cột O (phải chi) và cột Y (thu hồi -> -18,649) => +1,332
+        { stt: 3, maBhxh: '066320009486', colO: '19,981', colY: '18,649', colZ: '202610000001' },
+        // Đợt 2 chỉ có thu hồi -> -3,980
+        { stt: 4, maBhxh: '066320009487', colY: '3,980', colZ: '202610000002' },
+      ],
+      '1,474,486',
+      '22,629'
+    );
+
+    // File 2: bổ sung thêm 1 dòng cho cùng đơn vị AL0001Z đợt 2 (-1,020 => tổng đợt 2 = -5,000)
+    const file2 = await buildTstD11Buffer(
+      'Mã đơn vị: AL0001Z; Tên đơn vị: Trường Đại học Tây Nguyên',
+      [{ stt: 1, maBhxh: '066320009488', colY: '1,020', colZ: '202610000002' }],
+      '0',
+      '1,020'
+    );
+
+    // File 3: đơn vị BD0002B (mã cũ)
+    const file3 = await buildTstD11Buffer(
+      'Mã đơn vị: BD0002B; Tên đơn vị: Trường THPT B',
+      [{ stt: 1, maBhxh: '066320009999', colO: '250,000', colZ: '202611000003' }],
+      '250,000',
+      '0'
+    );
+
+    // File 4: đơn vị bị khóa (phải bỏ qua)
+    const file4Locked = await buildTstD11Buffer(
+      'Mã đơn vị: LOCK01; Tên đơn vị: Trường Đã Khóa',
+      [{ stt: 1, maBhxh: '066320008888', colO: '100,000', colZ: '202610000001' }]
+    );
+
+    // File 5: dòng 7 ẩn danh chỉ toàn dấu chấm -> báo lỗi file nhưng không làm mất các file hợp lệ
+    const file5MissingUnit = await buildTstD11Buffer(
+      'Mã đơn vị: …........................; Tên đơn vị: …...',
+      [{ stt: 1, maBhxh: '066320007777', colO: '50,000', colZ: '202610000001' }]
+    );
+
+    const res = await importStandardD11FilesValidated(
+      [
+        { name: 'AL0001Z_1.xlsx', buffer: file1 },
+        { name: 'AL0001Z_2.xlsx', buffer: file2 },
+        { name: 'BD0002B.xlsx', buffer: file3 },
+        { name: 'LOCK01.xlsx', buffer: file4Locked },
+        { name: 'ANON.xlsx', buffer: file5MissingUnit },
+      ],
+      donVis,
+      '.',
+      existingUnits
+    );
+
+    expect(res.fileError).toBeUndefined();
+    expect(res.validRowCount).toBe(3); // AL0001Z dot 1, AL0001Z dot 2, BD0002B dot 3
+    expect(res.data.has('LOCK01')).toBe(false);
+
+    const alRows = res.data.get('AL0001Z')!;
+    expect(alRows).toHaveLength(2);
+    expect(alRows.find((r) => r.dotPs === 1)).toMatchObject({
+      dotGoc: '2026.10.000001',
+      namPs: 2026,
+      thangPs: 10,
+      dotPs: 1,
+      thuLaoD11: 1455837, // 1434524 + 19981 + 19981 - 18649
+    });
+    expect(alRows.find((r) => r.dotPs === 2)).toMatchObject({
+      dotGoc: '2026.10.000002',
+      namPs: 2026,
+      thangPs: 10,
+      dotPs: 2,
+      thuLaoD11: -5000, // -3980 + -1020
+    });
+
+    const bdRows = res.data.get('BD0002B')!;
+    expect(bdRows).toHaveLength(1);
+    expect(bdRows[0]).toMatchObject({
+      dotGoc: '2026.11.000003',
+      thuLaoD11: 250000,
+    });
+
+    expect(res.d11DiffSummary).toEqual({
+      newCount: 2, // AL0001Z dot 2 + BD0002B dot 3
+      unchangedCount: 0,
+      changedCount: 1, // AL0001Z dot 1
+      onlyExistingCount: 1, // AL0001Z dot 9
+      lockedSkippedUnits: [{ maDonVi: 'LOCK01', tenDonVi: 'Trường Đã Khóa', rowCount: 1 }],
+    });
+
+    // Kiểm tra dòng tổng hợp âm (thu hồi) là valid, không bị coi là lỗi
+    const alDot2Preview = res.previewRows.find(
+      (p) => p.cells.maDonVi === 'AL0001Z' && p.cells.dotGoc === '2026.10.000002'
+    );
+    expect(alDot2Preview?.status).toBe('valid');
+    expect(alDot2Preview?.cells.thuHoi).toBe('-5.000');
+    expect(alDot2Preview?.cells.thuLaoD11).toBe('-5.000');
+
+    // Merge giữ lại giải trình của đợt 1 và thêm mới đợt 2
+    const mergedAl = mergeD11RecordsForUnit(existingUnits[0]!.d11Records, alRows, 'merge');
+    expect(mergedAl).toHaveLength(3);
+    const mergedDot1 = mergedAl.find((r) => r.dotPs === 1);
+    expect(mergedDot1?.thuLaoD11).toBe(1455837);
+    expect(mergedDot1?.thuyetMinh).toBe('Giải trình đợt 1 cần giữ lại');
+    expect(mergedAl.find((r) => r.dotPs === 2)?.thuLaoD11).toBe(-5000);
   });
 });

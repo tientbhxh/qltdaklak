@@ -24,7 +24,7 @@ import { normalizeDotPhatSinh } from '../engine/d11-reconcile';
 import {
   downloadStandardTemplate,
   importStandardC12Validated,
-  importStandardD11Validated,
+  importStandardD11FilesValidated,
   importStandardDaChiThuLaoValidated,
   importStandardDaTrichCsskbdValidated,
   importStandardSlNamTruocValidated,
@@ -83,14 +83,17 @@ const PREVIEW_META: Record<
     ],
   },
   d11: {
-    title: 'Kiểm tra & Xem trước Import — 3. Đối chiếu D11a-TS',
-    subtitle: 'Đối chiếu 4 cột (Mã ĐV cũ | Mã ĐV mới | Mã đợt PS | Thù lao) và rà soát với dữ liệu hiện có',
+    title: 'Kiểm tra & Xem trước Import — 2. Đối chiếu D11a-TS',
+    subtitle:
+      'Đọc trực tiếp file D11a-TS xuất từ TST (Cột O: Phải chi, Cột Y: Thu hồi đổi dấu âm, Cột Z: Mã đợt PS), tổng hợp theo đơn vị & đợt phát sinh và đối chiếu với dữ liệu hiện có',
     columns: [
       { key: 'maDonVi', label: 'Mã ĐV cũ' },
       { key: 'maDonViMoi', label: 'Mã ĐV mới' },
       { key: 'tenDonVi', label: 'Tên đơn vị' },
       { key: 'dotGoc', label: 'Mã đợt PS' },
-      { key: 'thuLaoD11', label: 'Thù lao', align: 'right' },
+      { key: 'phaiChi', label: 'Phải chi (Cột O)', align: 'right' },
+      { key: 'thuHoi', label: 'Thu hồi (Cột Y)', align: 'right' },
+      { key: 'thuLaoD11', label: 'Thù lao ròng', align: 'right' },
       { key: 'soSanh', label: 'So sánh hiện có' },
     ],
   },
@@ -284,8 +287,8 @@ export function ImportBackupPage() {
     kind: ImportTabKey,
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
     if (isKyLocked) {
       setStatusMsg({
         ok: false,
@@ -304,33 +307,42 @@ export function ImportBackupPage() {
     }
     setBusy(true);
     try {
-      const buf = await file.arrayBuffer();
-      if (kind === 'sl_nam_truoc') {
-        const result = await importStandardSlNamTruocValidated(
-          buf,
-          state.donVis,
-          activeMucDongs,
-          sep
+      if (kind === 'd11') {
+        const fileInputs = await Promise.all(
+          files.map(async (f) => ({
+            name: f.name,
+            buffer: await f.arrayBuffer(),
+          }))
         );
-        setImportPreview({ kind, result });
-      } else if (kind === 'd11') {
-        const result = await importStandardD11Validated(
-          buf,
+        const result = await importStandardD11FilesValidated(
+          fileInputs,
           state.donVis,
           sep,
           activeDonViKys
         );
         setD11SaveMode('merge');
         setImportPreview({ kind, result });
-      } else if (kind === 'c12') {
-        const result = await importStandardC12Validated(buf, state.donVis, y1, sep);
-        setImportPreview({ kind, result });
-      } else if (kind === 'da_trich_csskbd') {
-        const result = await importStandardDaTrichCsskbdValidated(buf, state.donVis, sep);
-        setImportPreview({ kind, result });
       } else {
-        const result = await importStandardDaChiThuLaoValidated(buf, state.donVis, sep);
-        setImportPreview({ kind, result });
+        const file = files[0]!;
+        const buf = await file.arrayBuffer();
+        if (kind === 'sl_nam_truoc') {
+          const result = await importStandardSlNamTruocValidated(
+            buf,
+            state.donVis,
+            activeMucDongs,
+            sep
+          );
+          setImportPreview({ kind, result });
+        } else if (kind === 'c12') {
+          const result = await importStandardC12Validated(buf, state.donVis, y1, sep);
+          setImportPreview({ kind, result });
+        } else if (kind === 'da_trich_csskbd') {
+          const result = await importStandardDaTrichCsskbdValidated(buf, state.donVis, sep);
+          setImportPreview({ kind, result });
+        } else {
+          const result = await importStandardDaChiThuLaoValidated(buf, state.donVis, sep);
+          setImportPreview({ kind, result });
+        }
       }
     } catch (err) {
       setStatusMsg({ ok: false, text: `Lỗi đọc file import: ${(err as Error).message}` });
@@ -469,7 +481,7 @@ export function ImportBackupPage() {
     {
       key: 'd11',
       label: '2. Đối chiếu D11a-TS',
-      desc: `Dữ liệu thù lao theo từng đợt phát sinh từ mẫu D11a-TS năm ${y1}.`,
+      desc: `Import trực tiếp file D11a-TS xuất ra từ TST năm ${y1} (hỗ trợ chọn nhiều file; tự tổng hợp Phải chi cột O và Thu hồi cột Y đổi dấu âm theo mã đơn vị & mã đợt PS).`,
     },
     {
       key: 'c12',
@@ -589,7 +601,7 @@ export function ImportBackupPage() {
               />
             </div>
 
-            {!isDirectEntryTab && !isCurrentTabImportBlocked && (
+            {!isDirectEntryTab && !isCurrentTabImportBlocked && activeTab !== 'd11' && (
               <button
                 type="button"
                 onClick={() => void downloadStandardTemplate(activeTab as ImportTabKey)}
@@ -635,10 +647,16 @@ export function ImportBackupPage() {
                 </button>
               ) : (
                 <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800">
-                  <Upload className="h-3.5 w-3.5" /> {busy ? 'Đang xử lý...' : 'Import Excel'}
+                  <Upload className="h-3.5 w-3.5" />{' '}
+                  {busy
+                    ? 'Đang xử lý...'
+                    : activeTab === 'd11'
+                      ? 'Import file D11a-TS (nhiều file)'
+                      : 'Import Excel'}
                   <input
                     type="file"
                     accept=".xlsx,.xls"
+                    multiple={activeTab === 'd11'}
                     disabled={busy}
                     onChange={(e) => void handleStandardFile(activeTab as ImportTabKey, e)}
                     className="hidden"
@@ -1023,7 +1041,11 @@ export function ImportBackupPage() {
                             row.dotGoc
                           )}
                         </td>
-                        <td className="tabular-nums p-2 text-right font-semibold">
+                        <td
+                          className={`tabular-nums p-2 text-right font-semibold ${
+                            !isEditing && row.thuLaoD11 < 0 ? 'text-rose-700' : ''
+                          }`}
+                        >
                           {isEditing ? (
                             <MoneyCellInput
                               value={draft.thuLaoD11}
