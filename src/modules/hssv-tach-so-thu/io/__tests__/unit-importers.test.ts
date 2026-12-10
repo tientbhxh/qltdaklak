@@ -753,7 +753,8 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
       // boSungTang: DEN_THANG (202604) < Tháng PS (202605)
       ['Bổ sung tăng', 'BH_BS_T', 2340000, 'BD0088A', 'TM', 35, '202604', '202604', 9, '202605000001', 'T'],
       // boSungGiam: DEN_THANG (202604) < Tháng PS (202605), trống TY_LE_NSNN nhưng tra được từ DSTG
-      ['Bổ sung giảm', 'BH_BS_G', 0, 'BD0088A', 'GH', '', '202604', '202604', 2, '202605000002', 'G'],
+      // Đến tháng lấy theo DEN_THANG trên D03a (bỏ qua SO_THANG)
+      ['Bổ sung giảm', 'BH_BS_G', 0, 'BD0088A', 'GH', '', '202603', '202604', 5, '202605000002', 'G'],
     ]);
 
     const analysis = analyzeUnitD03aImport({
@@ -786,9 +787,9 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
       dotPs: 2,
       loaiPs: 'Giảm hoàn trả',
       sign: -1,
-      tuThang: 4,
+      tuThang: 3,
       tuNam: 2026,
-      denThang: 5,
+      denThang: 4,
       denNam: 2026,
       mucDongId: MUC_DONG_65.id,
     });

@@ -1332,8 +1332,10 @@ export function analyzeUnitD03aImport(params: {
       });
     } else {
       if (denThangD03aIdx < maQtMonthIdx) {
+        // Bổ sung giảm: Đến tháng/năm trên Bảng đối chiếu lấy đúng theo cột DEN_THANG của D03a-TS
+        // (chặn dưới bằng TU_THANG để khoảng HSD luôn hợp lệ)
         const tuIdx = toMonthIndex(row.tuNam, row.tuThang);
-        const endIdx = row.soThang > 0 ? tuIdx + row.soThang - 1 : Math.max(tuIdx, denThangD03aIdx);
+        const endIdx = Math.max(tuIdx, denThangD03aIdx);
         const denHsd = fromMonthIndex(endIdx);
         const effectiveNsnn =
           row.tyLeNsnn !== null ? row.tyLeNsnn : (nsnnByBhxh.get(row.soBhxh) ?? null);

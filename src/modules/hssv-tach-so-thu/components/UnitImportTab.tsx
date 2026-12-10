@@ -605,15 +605,14 @@ export function UnitImportTab({
         {
           key: 'boSungTang',
           title: '1. Phát sinh bổ sung tăng (DEN_THANG < Tháng PS)',
-          desc: 'Mặc định không tự động thêm — chuyên quản có thể chọn 1 hoặc nhiều dòng để đưa vào 1 đợt Phát sinh bổ sung riêng.',
+          desc: 'Không phát sinh đến tháng hiện tại — không thêm vào Bảng đối chiếu.',
           rows: d03aAnalysis.warnings.boSungTang,
           fileName: `${unit.maDonVi}_Canh_bao_PS_bo_sung_tang.xlsx`,
-          selectable: true,
         },
         {
           key: 'boSungGiam',
           title: '2. Phát sinh bổ sung giảm (DEN_THANG < Tháng PS)',
-          desc: 'Mặc định không tự động thêm — chuyên quản có thể chọn 1 hoặc nhiều dòng để đưa vào 1 đợt Phát sinh bổ sung riêng.',
+          desc: 'Mặc định không tự động thêm — chuyên quản có thể chọn 1 hoặc nhiều dòng để đưa vào 1 đợt Phát sinh bổ sung riêng (Đến tháng lấy theo DEN_THANG trên D03a).',
           rows: d03aAnalysis.warnings.boSungGiam,
           fileName: `${unit.maDonVi}_Canh_bao_PS_bo_sung_giam.xlsx`,
           selectable: true,
