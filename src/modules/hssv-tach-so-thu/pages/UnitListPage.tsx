@@ -147,14 +147,14 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
               <th className="p-3">Tên đơn vị</th>
               <th className="p-3">Chuyên quản</th>
               <th className="p-3 text-right">Số thẻ</th>
-              <th className="p-3 text-right">Sau trừ hoàn trả</th>
               <th className="p-3 text-right">Số thực thu</th>
               <th className="p-3 text-right">Số thoái thu</th>
-              <th className="p-3 text-right">Phải chi thù lao</th>
+              <th className="p-3 text-right">Sau trừ hoàn trả</th>
               <th className="p-3 text-right">Phải trích CSSKBĐ</th>
+              <th className="p-3 text-right">Phải chi thù lao</th>
               <th className="p-3 text-right">Chênh lệch D11a-TS</th>
-              <th className="p-3 text-right">Lệch UNC</th>
               <th className="p-3 text-right">Lệch C12 (T12)</th>
+              <th className="p-3 text-right">Lệch UNC</th>
               <th className="p-3">Trạng thái</th>
               <th className="p-3 text-right">Thao tác</th>
             </tr>
@@ -177,20 +177,20 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
                   <td className="p-3 font-medium text-slate-900">{u.tenDonVi}</td>
                   <td className="p-3 font-mono text-slate-600">{u.chuyenQuanUsername ?? '-'}</td>
                   <td className="tabular-nums p-3 text-right">{formatCurrency(u.tongSoThe, sep)}</td>
-                  <td className="tabular-nums p-3 text-right font-semibold">
-                    {formatCurrency(u.sauTruHoanTra, sep)}
-                  </td>
                   <td className="tabular-nums p-3 text-right">
                     {formatCurrency(u.tongThucThu, sep)}
                   </td>
                   <td className="tabular-nums p-3 text-right">
                     {formatCurrency(u.tongHoanTra, sep)}
                   </td>
-                  <td className="tabular-nums p-3 text-right">
-                    {formatCurrency(u.thuLaoPhaiChi, sep)}
+                  <td className="tabular-nums p-3 text-right font-semibold">
+                    {formatCurrency(u.sauTruHoanTra, sep)}
                   </td>
                   <td className="tabular-nums p-3 text-right">
                     {formatCurrency(u.csskbdTongPhaiTrich, sep)}
+                  </td>
+                  <td className="tabular-nums p-3 text-right">
+                    {formatCurrency(u.thuLaoPhaiChi, sep)}
                   </td>
                   <td
                     className={`tabular-nums p-3 text-right font-semibold ${
@@ -218,13 +218,6 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
                   </td>
                   <td
                     className={`tabular-nums p-3 text-right font-semibold ${
-                      u.tongChenhLechUnc === 0 ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                  >
-                    {formatCurrency(u.tongChenhLechUnc, sep)}
-                  </td>
-                  <td
-                    className={`tabular-nums p-3 text-right font-semibold ${
                       c12?.chenhLech === 0
                         ? 'text-emerald-700'
                         : c12?.chenhLech === null || c12?.chenhLech === undefined
@@ -235,6 +228,13 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
                     {c12?.chenhLech === null || c12?.chenhLech === undefined
                       ? 'Chưa import'
                       : formatCurrency(c12.chenhLech, sep)}
+                  </td>
+                  <td
+                    className={`tabular-nums p-3 text-right font-semibold ${
+                      u.tongChenhLechUnc === 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {formatCurrency(u.tongChenhLechUnc, sep)}
                   </td>
                   <td className="p-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
