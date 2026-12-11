@@ -11,6 +11,7 @@ import {
   reconcileC12AtMonth,
   reconcileD11TwoWay,
   resolveEffectiveSlNamTruoc,
+  resolveAdjustmentDefaultFlags,
   validateThuLaoGroupEffectiveRange,
 } from '../index';
 import type { DonViKyInput, EngineContext } from '../../types';
@@ -1282,7 +1283,7 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
       trichCsskbd: false,
       reasonLabel: 'Điều chỉnh',
     };
-    const makeUnit = (loaiPs: string): DonViKyInput => ({
+    const makeUnit = (loaiPs: string, tinhThuLao: boolean): DonViKyInput => ({
       ky: KY_2025,
       maDonVi: 'ADJ_TYPE',
       tenDonVi: 'Đơn vị test điều chỉnh theo loại PS',
@@ -1298,23 +1299,33 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
       trangThai: 'draft',
       cums: [],
       slNamTruoc: [],
-      overrideTongDetail: { ...baseAdj, loaiPs },
+      overrideTongDetail: { ...baseAdj, loaiPs, tinhThuLao },
       d11Records: [],
       c12Imports: [],
     });
 
-    const giam = calculateUnitSummary(makeUnit('Giảm hoàn trả'), ctxTypes);
+    const giam = calculateUnitSummary(makeUnit('Giảm hoàn trả', true), ctxTypes);
     expect(giam.hoanTraY1).toBe(1000000);
     expect(giam.tongHoanTra).toBe(1000000);
     expect(giam.hssvDongY1).toBe(-1000000);
     expect(giam.thucThuY1).toBe(0);
     expect(giam.tongOverrideCalc?.tinhThuLaoApplied).toBe(true);
 
-    const lamTron = calculateUnitSummary(makeUnit('DC làm tròn'), ctxTypes);
+    const lamTron = calculateUnitSummary(makeUnit('DC làm tròn', false), ctxTypes);
     expect(lamTron.hoanTraY1).toBeCloseTo(0);
     expect(lamTron.thucThuY1).toBe(-1000000);
     expect(lamTron.tongOverrideCalc?.tinhThuLaoApplied).toBe(false);
     expect(lamTron.tongOverrideCalc?.thuLaoTinhToan).toBe(0);
+
+    // Tick "Có chi thù lao" ép tính thù lao dù loại phát sinh mặc định không tính
+    const ep = calculateUnitSummary(makeUnit('DC làm tròn', true), ctxTypes);
+    expect(ep.tongOverrideCalc?.tinhThuLaoApplied).toBe(true);
+    expect(ep.tongOverrideCalc?.thuLaoTinhToan).toBeLessThan(0);
+
+    // Gợi ý mặc định theo loại phát sinh
+    expect(resolveAdjustmentDefaultFlags('DC làm tròn', ctxTypes, '2025-09-01').tinhThuLao).toBe(false);
+    expect(resolveAdjustmentDefaultFlags('Giảm hoàn trả', ctxTypes, '2025-09-01').tinhThuLao).toBe(true);
+    expect(resolveAdjustmentDefaultFlags('Giảm hoàn trả', ctxTypes, '2025-01-01').tinhThuLao).toBe(false);
   });
 
   it('tính thu hồi thù lao cho Giảm hoàn trả theo thuLaoGocRuleId (tổng quát cho mọi QĐ trong tương lai)', () => {

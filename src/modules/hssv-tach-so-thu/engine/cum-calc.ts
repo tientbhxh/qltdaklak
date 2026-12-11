@@ -22,6 +22,25 @@ import {
  * - Tính Thù lao & Số thu tính thù lao nếu `tinhThuLao === true`.
  * - Tính Căn cứ trích CSSKBĐ năm Y1 nếu `trichCsskbd === true`.
  */
+/**
+ * Gợi ý mặc định 2 cờ "Có chi thù lao" / "Có trích CSSKBĐ" theo loại phát sinh đã chọn
+ * (Giảm hoàn trả chỉ tính thù lao khi tháng hiệu lực có quy định thu hồi). Chuyên quản vẫn tự tick/bỏ tick để ép cách tính.
+ */
+export function resolveAdjustmentDefaultFlags(
+  loaiPs: string,
+  ctx: EngineContext,
+  effectiveDate: string
+): { tinhThuLao: boolean; trichCsskbd: boolean } {
+  const psType = ctx.phatSinhTypes?.find((t) => t.tenLoai === loaiPs);
+  if (!psType) return { tinhThuLao: true, trichCsskbd: true };
+  return {
+    tinhThuLao:
+      psType.tinhThuLao &&
+      (!psType.isGiamHoanTra || isGiamHoanTraDeducted(ctx.thuLaoRules, effectiveDate.slice(0, 7))),
+    trichCsskbd: psType.trichCsskbd,
+  };
+}
+
 export function calculateAdjustment(
   adj: AdjustmentInput,
   _ky: KyBaoCao,
@@ -29,19 +48,12 @@ export function calculateAdjustment(
   ctx: EngineContext,
   effectiveDate: string
 ): AdjustmentCalcResult {
-  // Loại phát sinh của dòng điều chỉnh quyết định cách tính giống dòng phát sinh thường
-  const psType = adj.loaiPs
-    ? ctx.phatSinhTypes?.find((t) => t.tenLoai === adj.loaiPs)
-    : undefined;
+  // Loại phát sinh quyết định việc đưa số tiền vào cột Hoàn trả; 2 ô tick quyết định ép tính thù lao / CSSKBĐ
   const isGiamHoanTra = adj.loaiPs
     ? isPhatSinhGiamHoanTra(adj.loaiPs, ctx.phatSinhTypes)
     : false;
-  const effectiveYm = effectiveDate.slice(0, 7);
-  const tinhThuLaoApplied = psType
-    ? psType.tinhThuLao &&
-      (!psType.isGiamHoanTra || isGiamHoanTraDeducted(ctx.thuLaoRules, effectiveYm))
-    : adj.tinhThuLao;
-  const trichCsskbdApplied = psType ? psType.trichCsskbd : adj.trichCsskbd;
+  const tinhThuLaoApplied = adj.tinhThuLao;
+  const trichCsskbdApplied = adj.trichCsskbd;
 
   const firstMd = ctx.mucDongMap.values().next().value;
   const mucDong = ctx.mucDongMap.get(adj.mucDongId) ?? firstMd;

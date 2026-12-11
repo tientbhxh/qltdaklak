@@ -30,7 +30,7 @@ import { MucDongOptions } from '../components/MucDongOptions';
 import { UncPickerModal, type UncPickerSelectionItem } from '../components/UncPickerModal';
 import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
-import { calculateAdjustment } from '../engine/cum-calc';
+import { calculateAdjustment, resolveAdjustmentDefaultFlags } from '../engine/cum-calc';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
 import {
   formatThuLaoPercent,
@@ -145,6 +145,7 @@ function AdjustmentPanel({
   tyLeCsskbd,
   hasExisting,
   onPreviewCalc,
+  onResolveDefaults,
   onApply,
   onClear,
   onCancel,
@@ -161,6 +162,7 @@ function AdjustmentPanel({
   tyLeCsskbd: number;
   hasExisting: boolean;
   onPreviewCalc: (draft: AdjustmentInput) => AdjustmentCalcResult;
+  onResolveDefaults: (loaiPs: string) => { tinhThuLao: boolean; trichCsskbd: boolean };
   onApply: (draft: AdjustmentInput) => void;
   onClear?: () => void;
   onCancel: () => void;
@@ -289,7 +291,12 @@ function AdjustmentPanel({
           <select
             value={draft.loaiPs ?? ''}
             onChange={(e) => {
-              setDraft((d) => ({ ...d, loaiPs: e.target.value || undefined }));
+              const val = e.target.value || undefined;
+              setDraft((d) => ({
+                ...d,
+                loaiPs: val,
+                ...(val ? onResolveDefaults(val) : {}),
+              }));
               setErrorMsg(null);
             }}
             className={`rounded border bg-white px-2 py-1 ${
@@ -304,10 +311,26 @@ function AdjustmentPanel({
             ))}
           </select>
         </label>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-800">
+          <input
+            type="checkbox"
+            checked={draft.tinhThuLao}
+            onChange={(e) => setDraft((d) => ({ ...d, tinhThuLao: e.target.checked }))}
+          />
+          <span>Có chi thù lao</span>
+        </label>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-800">
+          <input
+            type="checkbox"
+            checked={draft.trichCsskbd}
+            onChange={(e) => setDraft((d) => ({ ...d, trichCsskbd: e.target.checked }))}
+          />
+          <span>Có trích CSSKBĐ</span>
+        </label>
         <span className="text-[11px] text-slate-600">
-          {preview.isGiamHoanTra ? 'Số tiền đưa vào cột Hoàn trả • ' : 'Số tiền đưa vào cột Thực thu • '}
-          {preview.tinhThuLaoApplied ? 'Có thù lao' : 'Không thù lao'} •{' '}
-          {preview.trichCsskbdApplied ? 'Có trích CSSKBĐ' : 'Không trích CSSKBĐ'}
+          {preview.isGiamHoanTra ? 'Số tiền đưa vào cột Hoàn trả' : 'Số tiền đưa vào cột Thực thu'} • 2 ô tick là gợi ý theo loại phát sinh, chuyên quản có thể tự tick/bỏ tick để ép cách tính
         </span>
 
         <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -1437,6 +1460,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                     `${y1}-01-01`
                   )
                 }
+                onResolveDefaults={(loaiPs) =>
+                  resolveAdjustmentDefaultFlags(loaiPs, engineContext, `${y1}-01-01`)
+                }
                 onApply={(draft) => {
                   updateUnitManualFields(maDonVi, {
                     overrideTongDetail: draft,
@@ -1813,6 +1839,13 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                           draft,
                           activeKy,
                           unit.csskbdThang,
+                          engineContext,
+                          dot.uncs[0]?.ngayUnc ?? `${y1}-01-01`
+                        )
+                      }
+                      onResolveDefaults={(loaiPs) =>
+                        resolveAdjustmentDefaultFlags(
+                          loaiPs,
                           engineContext,
                           dot.uncs[0]?.ngayUnc ?? `${y1}-01-01`
                         )
