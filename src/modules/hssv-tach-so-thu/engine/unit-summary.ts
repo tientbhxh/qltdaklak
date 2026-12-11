@@ -71,17 +71,24 @@ export function calculateUnitSummary(
     (tongOverrideCalc?.input.soTheY2 ?? 0);
   const tongSoThe = soTheY1 + soTheY2;
 
-  // Hoàn trả (chỉ tính các dòng loại "Giảm hoàn trả", hiển thị số dương trên cột Hoàn trả)
+  // Hoàn trả (các dòng loại "Giảm hoàn trả" và các dòng điều chỉnh chọn loại Giảm hoàn trả,
+  // hiển thị số dương trên cột Hoàn trả)
   const giamHoanTraNames = new Set(
     ctx.phatSinhTypes?.filter((t) => t.isGiamHoanTra).map((t) => t.tenLoai) ?? ['Giảm hoàn trả']
   );
   if (giamHoanTraNames.size === 0) giamHoanTraNames.add('Giảm hoàn trả');
-  const hoanTraY1 = -sumExact(
-    allNamNayRows.filter((r) => giamHoanTraNames.has(r.input.loaiPs)).map((r) => r.tienDtGopY1)
-  );
-  const hoanTraY2 = -sumExact(
-    allNamNayRows.filter((r) => giamHoanTraNames.has(r.input.loaiPs)).map((r) => r.tienDtGopY2)
-  );
+  const adjGiamHoanTra = [
+    ...cums.map((c) => c.overrideCalc).filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    ...(tongOverrideCalc ? [tongOverrideCalc] : []),
+  ].filter((a) => a.isGiamHoanTra);
+  const hoanTraY1 =
+    -sumExact(
+      allNamNayRows.filter((r) => giamHoanTraNames.has(r.input.loaiPs)).map((r) => r.tienDtGopY1)
+    ) - sumExact(adjGiamHoanTra.map((a) => a.input.tienDtY1));
+  const hoanTraY2 =
+    -sumExact(
+      allNamNayRows.filter((r) => giamHoanTraNames.has(r.input.loaiPs)).map((r) => r.tienDtGopY2)
+    ) - sumExact(adjGiamHoanTra.map((a) => a.input.tienDtY2));
   const tongHoanTra = hoanTraY1 + hoanTraY2;
 
   // Số tiền ĐT sau trừ hoàn trả (đã tính Override Cấp 1 tại từng cụm)
@@ -187,7 +194,7 @@ export function calculateUnitSummary(
         r.soThangTinhThuLao >= minM && (maxM === null || r.soThangTinhThuLao <= maxM)
     );
     const matchedAdj = adjCalcs.filter((a) => {
-      if (!a.input.tinhThuLao) return false;
+      if (!a.tinhThuLaoApplied) return false;
       const m = a.input.soThangThuLao > 0 ? a.input.soThangThuLao : 12;
       return m >= minM && (maxM === null || m <= maxM);
     });

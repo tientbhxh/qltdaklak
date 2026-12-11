@@ -1261,6 +1261,62 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
     expect(adj6Summary.canCuCsskbdNamTruoc).toBe(base6Summary.canCuCsskbdNamTruoc + 60000);
   });
 
+  it('dòng điều chỉnh theo loại phát sinh: Giảm hoàn trả -> vào cột Hoàn trả, DC làm tròn -> không thù lao', () => {
+    const ctxTypes: EngineContext = {
+      ...CTX,
+      defaultEffectiveDate: '2025-09-01', // giai đoạn Giảm hoàn trả bị khấu trừ thù lao
+      phatSinhTypes: [
+        { id: 'p1', tenLoai: 'DC (có chi thù lao)', tinhThuLao: true, trichCsskbd: true, isActive: true },
+        { id: 'p2', tenLoai: 'Giảm hoàn trả', tinhThuLao: true, trichCsskbd: true, isGiamHoanTra: true, isActive: true },
+        { id: 'p3', tenLoai: 'DC làm tròn', tinhThuLao: false, trichCsskbd: true, isActive: true },
+      ],
+    };
+    const baseAdj = {
+      mucDongId: MUC_65_35.id,
+      soTheY1: -1,
+      soTheY2: 0,
+      tienDtY1: -1000000,
+      tienDtY2: 0,
+      soThangThuLao: 12,
+      tinhThuLao: false,
+      trichCsskbd: false,
+      reasonLabel: 'Điều chỉnh',
+    };
+    const makeUnit = (loaiPs: string): DonViKyInput => ({
+      ky: KY_2025,
+      maDonVi: 'ADJ_TYPE',
+      tenDonVi: 'Đơn vị test điều chỉnh theo loại PS',
+      csskbdThang: ALL_12_MONTHS,
+      tyLeCsskbd: 0.05,
+      csskbdTreEmNoiTinh: 0,
+      csskbdTreEmNgoaiTinh: 0,
+      csskbdKhacNoiTinh: 0,
+      csskbdKhacNgoaiTinh: 0,
+      csskbdDaChi: 0,
+      thuLaoDaChi: 0,
+      thuLaoDieuChinh: 0,
+      trangThai: 'draft',
+      cums: [],
+      slNamTruoc: [],
+      overrideTongDetail: { ...baseAdj, loaiPs },
+      d11Records: [],
+      c12Imports: [],
+    });
+
+    const giam = calculateUnitSummary(makeUnit('Giảm hoàn trả'), ctxTypes);
+    expect(giam.hoanTraY1).toBe(1000000);
+    expect(giam.tongHoanTra).toBe(1000000);
+    expect(giam.hssvDongY1).toBe(-1000000);
+    expect(giam.thucThuY1).toBe(0);
+    expect(giam.tongOverrideCalc?.tinhThuLaoApplied).toBe(true);
+
+    const lamTron = calculateUnitSummary(makeUnit('DC làm tròn'), ctxTypes);
+    expect(lamTron.hoanTraY1).toBeCloseTo(0);
+    expect(lamTron.thucThuY1).toBe(-1000000);
+    expect(lamTron.tongOverrideCalc?.tinhThuLaoApplied).toBe(false);
+    expect(lamTron.tongOverrideCalc?.thuLaoTinhToan).toBe(0);
+  });
+
   it('tính thu hồi thù lao cho Giảm hoàn trả theo thuLaoGocRuleId (tổng quát cho mọi QĐ trong tương lai)', () => {
     const ky2026: KyBaoCao = {
       id: 'ky-2026',

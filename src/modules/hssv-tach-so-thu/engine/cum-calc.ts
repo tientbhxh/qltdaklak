@@ -9,7 +9,12 @@ import type {
   EngineContext,
   PhatSinhCalcResult,
 } from '../types';
-import { calculatePhatSinhRow, resolveThuLaoRule } from './row-calc';
+import {
+  calculatePhatSinhRow,
+  isGiamHoanTraDeducted,
+  isPhatSinhGiamHoanTra,
+  resolveThuLaoRule,
+} from './row-calc';
 
 /**
  * Tính toán đầy đủ các chỉ tiêu cho 1 dòng điều chỉnh (theo Đợt hoặc theo Số tổng):
@@ -24,6 +29,20 @@ export function calculateAdjustment(
   ctx: EngineContext,
   effectiveDate: string
 ): AdjustmentCalcResult {
+  // Loại phát sinh của dòng điều chỉnh quyết định cách tính giống dòng phát sinh thường
+  const psType = adj.loaiPs
+    ? ctx.phatSinhTypes?.find((t) => t.tenLoai === adj.loaiPs)
+    : undefined;
+  const isGiamHoanTra = adj.loaiPs
+    ? isPhatSinhGiamHoanTra(adj.loaiPs, ctx.phatSinhTypes)
+    : false;
+  const effectiveYm = effectiveDate.slice(0, 7);
+  const tinhThuLaoApplied = psType
+    ? psType.tinhThuLao &&
+      (!psType.isGiamHoanTra || isGiamHoanTraDeducted(ctx.thuLaoRules, effectiveYm))
+    : adj.tinhThuLao;
+  const trichCsskbdApplied = psType ? psType.trichCsskbd : adj.trichCsskbd;
+
   const firstMd = ctx.mucDongMap.values().next().value;
   const mucDong = ctx.mucDongMap.get(adj.mucDongId) ?? firstMd;
 
@@ -50,7 +69,7 @@ export function calculateAdjustment(
   let tyLeThuLao = 0;
   let soThuChiThuLao = 0;
   let thuLaoTinhToan = 0;
-  if (adj.tinhThuLao) {
+  if (tinhThuLaoApplied) {
     const months = adj.soThangThuLao > 0 ? adj.soThangThuLao : 12;
     const rule = resolveThuLaoRule(ctx.thuLaoRules, effectiveDate, months);
     tyLeThuLao = rule?.tyLe ?? 0;
@@ -59,7 +78,7 @@ export function calculateAdjustment(
   }
 
   let canCuCsskbdY1 = 0;
-  if (adj.trichCsskbd) {
+  if (trichCsskbdApplied) {
     const eligibleCount = csskbdThang.filter(Boolean).length;
     canCuCsskbdY1 = roundHalfAwayFromZero(
       new Decimal(adj.tienDtY1 + tienNsY1).times(eligibleCount).div(12),
@@ -79,6 +98,9 @@ export function calculateAdjustment(
     soThuChiThuLao,
     thuLaoTinhToan,
     canCuCsskbdY1,
+    tinhThuLaoApplied,
+    trichCsskbdApplied,
+    isGiamHoanTra,
   };
 }
 

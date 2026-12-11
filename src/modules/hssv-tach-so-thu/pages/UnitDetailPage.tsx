@@ -19,7 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { Decimal, formatCurrency, parseSmartNumber, roundDownToZero, sumExact } from '@core/math/decimal';
-import type { MucDongConfig, ReasonItemConfig, ThousandSeparator } from '@core/types';
+import type {
+  MucDongConfig,
+  PhatSinhTypeConfig,
+  ReasonItemConfig,
+  ThousandSeparator,
+} from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
 import { MucDongOptions } from '../components/MucDongOptions';
 import { UncPickerModal, type UncPickerSelectionItem } from '../components/UncPickerModal';
@@ -134,6 +139,7 @@ function AdjustmentPanel({
   y2,
   separator,
   mucDongs,
+  psTypes,
   reasons,
   initial,
   tyLeCsskbd,
@@ -149,6 +155,7 @@ function AdjustmentPanel({
   y2: number;
   separator: ThousandSeparator;
   mucDongs: MucDongConfig[];
+  psTypes: PhatSinhTypeConfig[];
   reasons: ReasonItemConfig[];
   initial: AdjustmentInput;
   tyLeCsskbd: number;
@@ -173,6 +180,10 @@ function AdjustmentPanel({
   );
 
   const handleSave = () => {
+    if (psTypes.length > 0 && !draft.loaiPs) {
+      setErrorMsg('Vui lòng chọn loại phát sinh cho dòng điều chỉnh.');
+      return;
+    }
     if (!draft.reasonLabel.trim()) {
       setErrorMsg('Vui lòng chọn lý do điều chỉnh.');
       return;
@@ -273,23 +284,31 @@ function AdjustmentPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-800">
-          <input
-            type="checkbox"
-            checked={draft.tinhThuLao}
-            onChange={(e) => setDraft((d) => ({ ...d, tinhThuLao: e.target.checked }))}
-          />
-          <span>Có chi thù lao</span>
+        <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+          <span>Loại phát sinh</span>
+          <select
+            value={draft.loaiPs ?? ''}
+            onChange={(e) => {
+              setDraft((d) => ({ ...d, loaiPs: e.target.value || undefined }));
+              setErrorMsg(null);
+            }}
+            className={`rounded border bg-white px-2 py-1 ${
+              psTypes.length > 0 && !draft.loaiPs ? 'border-rose-400' : 'border-amber-300'
+            }`}
+          >
+            <option value="">-- Chọn loại phát sinh --</option>
+            {psTypes.map((t) => (
+              <option key={t.id} value={t.tenLoai}>
+                {t.tenLoai}
+              </option>
+            ))}
+          </select>
         </label>
-
-        <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-800">
-          <input
-            type="checkbox"
-            checked={draft.trichCsskbd}
-            onChange={(e) => setDraft((d) => ({ ...d, trichCsskbd: e.target.checked }))}
-          />
-          <span>Có trích CSSKBĐ</span>
-        </label>
+        <span className="text-[11px] text-slate-600">
+          {preview.isGiamHoanTra ? 'Số tiền đưa vào cột Hoàn trả • ' : 'Số tiền đưa vào cột Thực thu • '}
+          {preview.tinhThuLaoApplied ? 'Có thù lao' : 'Không thù lao'} •{' '}
+          {preview.trichCsskbdApplied ? 'Có trích CSSKBĐ' : 'Không trích CSSKBĐ'}
+        </span>
 
         <div className="flex flex-1 flex-wrap items-center gap-2">
           <select
@@ -457,6 +476,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     () => new Map(state.thuLaoRules.map((r) => [r.id, r])),
     [state.thuLaoRules]
   );
+  const defaultAdjustmentLoaiPs =
+    activePsTypes.find((t) => t.tenLoai === 'DC (có chi thù lao)')?.tenLoai ??
+    activePsTypes[0]?.tenLoai;
   const reasonsByCat = useMemo(
     () => ({
       override_dot: state.reasonConfigs.filter(
@@ -1387,10 +1409,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 separator={sep}
                 mucDongs={activeMucDongs}
                 reasons={reasonsByCat.override_tong}
+                psTypes={activePsTypes}
                 tyLeCsskbd={unit.tyLeCsskbd}
                 hasExisting={summary.hasTongOverride}
                 initial={
                   unit.overrideTongDetail ?? {
+                    loaiPs: defaultAdjustmentLoaiPs,
                     mucDongId: orderedMucDongs[0]?.id ?? '',
                     soTheY1: 0,
                     soTheY2: 0,
@@ -1764,10 +1788,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                       separator={sep}
                       mucDongs={activeMucDongs}
                       reasons={reasonsByCat.override_dot}
+                      psTypes={activePsTypes}
                       tyLeCsskbd={unit.tyLeCsskbd}
                       hasExisting={Boolean(dot.isOverride)}
                       initial={
                         dot.overrideDetail ?? {
+                          loaiPs: defaultAdjustmentLoaiPs,
                           mucDongId:
                             dot.phatSinhs[0]?.mucDongId ?? orderedMucDongs[0]?.id ?? '',
                           soTheY1: 0,
@@ -2593,8 +2619,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                               )}
                             </td>
                             <td className="p-2 text-[11px]" colSpan={editable ? 2 : 1}>
-                              {dotCalc.overrideCalc.input.tinhThuLao ? 'Có TL' : 'Không TL'} •{' '}
-                              {dotCalc.overrideCalc.input.trichCsskbd ? 'Có CSSKBĐ' : 'Không CSSKBĐ'}
+                              {dotCalc.overrideCalc.input.loaiPs ? `${dotCalc.overrideCalc.input.loaiPs} • ` : ''}
+                              {dotCalc.overrideCalc.tinhThuLaoApplied ? 'Có TL' : 'Không TL'} •{' '}
+                              {dotCalc.overrideCalc.trichCsskbdApplied ? 'Có CSSKBĐ' : 'Không CSSKBĐ'}
                             </td>
                           </tr>
                         )}

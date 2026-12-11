@@ -18,6 +18,8 @@ export type LyDoKhongChiThuLao = string;
 export type NguyenNhanOnlyD11 = string;
 
 export interface AdjustmentInput {
+  /** Loại phát sinh của dòng điều chỉnh (quyết định tính thù lao, CSSKBĐ, hoàn trả như dòng phát sinh thường) */
+  loaiPs?: LoaiPhatSinh;
   mucDongId: string;
   soTheY1: number;
   soTheY2: number;
@@ -43,6 +45,12 @@ export interface AdjustmentCalcResult {
   soThuChiThuLao: number;
   thuLaoTinhToan: number;
   canCuCsskbdY1: number;
+  /** Có tính thù lao thực tế sau khi áp dụng loại phát sinh (hoặc cờ cũ nếu chưa chọn loại) */
+  tinhThuLaoApplied: boolean;
+  /** Có trích CSSKBĐ thực tế */
+  trichCsskbdApplied: boolean;
+  /** Loại phát sinh được cấu hình là Giảm hoàn trả -> số tiền đưa vào cột Hoàn trả */
+  isGiamHoanTra: boolean;
 }
 
 export interface UncInput {
