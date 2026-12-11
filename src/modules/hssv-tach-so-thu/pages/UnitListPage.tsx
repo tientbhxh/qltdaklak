@@ -155,8 +155,8 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
               <th className="p-3 text-right">Chênh lệch D11a-TS</th>
               <th className="p-3 text-right">Lệch C12 (T12)</th>
               <th className="p-3 text-right">Lệch UNC</th>
-              <th className="p-3">Trạng thái</th>
-              <th className="p-3 text-right">Thao tác</th>
+              <th className="min-w-[130px] whitespace-nowrap p-3 text-center">Trạng thái</th>
+              <th className="min-w-[140px] whitespace-nowrap p-3 text-center">Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -236,16 +236,18 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
                   >
                     {formatCurrency(u.tongChenhLechUnc, sep)}
                   </td>
-                  <td className="p-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
+                  <td className="min-w-[130px] whitespace-nowrap p-3 text-center">
+                    <span
+                      className={`inline-block whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-semibold ${st.cls}`}
+                    >
                       {st.label}
                     </span>
                   </td>
-                  <td className="p-3 text-right">
+                  <td className="min-w-[140px] whitespace-nowrap p-3 text-center">
                     <button
                       type="button"
                       onClick={() => onOpenUnit(u.maDonVi)}
-                      className="rounded-lg bg-sky-700 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-800"
+                      className="whitespace-nowrap rounded-lg bg-sky-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
                     >
                       {editable ? 'Rà soát / Sửa' : 'Xem chi tiết'}
                     </button>
