@@ -332,3 +332,59 @@ export function mergeD11RecordsForUnit(
   );
   return [...keptExisting, ...mergedIncoming];
 }
+
+export interface D11ExplainedDiffSummary {
+  /** Số đợt lệch cần thuyết minh nhưng chưa thuyết minh đủ */
+  unexplainedCount: number;
+  /** Tổng chênh lệch đã thuyết minh đủ (chọn nguyên nhân + chi tiết nếu bắt buộc) */
+  explainedAmount: number;
+  /** Tổng chênh lệch chưa thuyết minh */
+  unexplainedAmount: number;
+  /** Tổng chênh lệch trong ngưỡng tự khớp D11a-TS (không cần thuyết minh) */
+  autoAdjustedAmount: number;
+}
+
+/**
+ * Phân loại chênh lệch D11a-TS thành: đã thuyết minh / chưa thuyết minh / tự khớp trong ngưỡng.
+ * `reasons`: danh mục lý do chênh lệch D11 đang hoạt động (label + requireDetail).
+ */
+export function summarizeD11ExplainedDiff(
+  items: ReadonlyArray<D11BatchReconcileItem>,
+  reasons: ReadonlyArray<{ label: string; requireDetail: boolean }>
+): D11ExplainedDiffSummary {
+  let unexplainedCount = 0;
+  let explained = 0;
+  let unexplained = 0;
+  let autoAdjusted = 0;
+
+  for (const item of items) {
+    if (item.chenhLech === 0) continue;
+    if (item.status === 'matched_within_tolerance') {
+      autoAdjusted += item.chenhLech;
+      continue;
+    }
+    const needsExplain =
+      item.status === 'only_on_d11' ||
+      item.status === 'only_on_ps' ||
+      item.status === 'mismatch_over_threshold';
+    if (!needsExplain) continue;
+
+    const label = item.nguyenNhan?.trim();
+    const meta = label ? reasons.find((r) => r.label === label) : undefined;
+    const isExplained =
+      Boolean(label) && Boolean(meta) && (!meta?.requireDetail || Boolean(item.thuyetMinh?.trim()));
+    if (isExplained) {
+      explained += item.chenhLech;
+    } else {
+      unexplainedCount++;
+      unexplained += item.chenhLech;
+    }
+  }
+
+  return {
+    unexplainedCount,
+    explainedAmount: explained,
+    unexplainedAmount: unexplained,
+    autoAdjustedAmount: autoAdjusted,
+  };
+}

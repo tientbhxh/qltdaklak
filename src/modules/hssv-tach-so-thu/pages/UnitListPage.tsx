@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
+import { summarizeD11ExplainedDiff } from '../engine/d11-reconcile';
 import { useAppStore } from '../store/app-store';
 
 interface UnitListPageProps {
@@ -16,6 +17,18 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
   const { state, currentUser, unitSummaries, canEditUnit } = useAppStore();
   const sep = state.settings.thousandSeparator;
+
+  const d11Reasons = useMemo(
+    () => state.reasonConfigs.filter((r) => r.category === 'chenh_lech_d11' && r.isActive),
+    [state.reasonConfigs]
+  );
+  const d11DiffByUnit = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof summarizeD11ExplainedDiff>>();
+    for (const u of unitSummaries) {
+      map.set(u.maDonVi, summarizeD11ExplainedDiff(u.d11Reconcile.items, d11Reasons));
+    }
+    return map;
+  }, [unitSummaries, d11Reasons]);
 
   const [query, setQuery] = useState('');
   const [filterCq, setFilterCq] = useState(
@@ -135,6 +148,11 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
               <th className="p-3">Chuyên quản</th>
               <th className="p-3 text-right">Số thẻ</th>
               <th className="p-3 text-right">Sau trừ hoàn trả</th>
+              <th className="p-3 text-right">Số thực thu</th>
+              <th className="p-3 text-right">Số thoái thu</th>
+              <th className="p-3 text-right">Phải chi thù lao</th>
+              <th className="p-3 text-right">Phải trích CSSKBĐ</th>
+              <th className="p-3 text-right">Chênh lệch D11a-TS</th>
               <th className="p-3 text-right">Lệch UNC</th>
               <th className="p-3 text-right">Lệch C12 (T12)</th>
               <th className="p-3">Trạng thái</th>
@@ -146,6 +164,8 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
               const st = STATUS_BADGE[u.trangThai] ?? STATUS_BADGE.draft!;
               const c12 = u.c12ByMonth[12];
               const editable = canEditUnit(u.maDonVi);
+              const d11Total = u.d11Reconcile.tongThuLaoTinhToan - u.d11Reconcile.tongThuLaoD11;
+              const d11Diff = d11DiffByUnit.get(u.maDonVi);
 
               return (
                 <tr
@@ -159,6 +179,42 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
                   <td className="tabular-nums p-3 text-right">{formatCurrency(u.tongSoThe, sep)}</td>
                   <td className="tabular-nums p-3 text-right font-semibold">
                     {formatCurrency(u.sauTruHoanTra, sep)}
+                  </td>
+                  <td className="tabular-nums p-3 text-right">
+                    {formatCurrency(u.tongThucThu, sep)}
+                  </td>
+                  <td className="tabular-nums p-3 text-right">
+                    {formatCurrency(u.tongHoanTra, sep)}
+                  </td>
+                  <td className="tabular-nums p-3 text-right">
+                    {formatCurrency(u.thuLaoPhaiChi, sep)}
+                  </td>
+                  <td className="tabular-nums p-3 text-right">
+                    {formatCurrency(u.csskbdTongPhaiTrich, sep)}
+                  </td>
+                  <td
+                    className={`tabular-nums p-3 text-right font-semibold ${
+                      d11Total === 0
+                        ? 'text-emerald-700'
+                        : (d11Diff?.unexplainedAmount ?? 0) === 0
+                          ? 'text-sky-700'
+                          : 'text-rose-700'
+                    }`}
+                  >
+                    <div>{formatCurrency(d11Total, sep)}</div>
+                    {d11Diff &&
+                      (d11Diff.explainedAmount !== 0 || d11Diff.unexplainedAmount !== 0) && (
+                        <div className="mt-0.5 text-[10px] font-medium leading-tight">
+                          <span className="text-sky-700">
+                            Đã TM: {formatCurrency(d11Diff.explainedAmount, sep)}
+                          </span>
+                          {d11Diff.unexplainedAmount !== 0 && (
+                            <span className="ml-1 text-rose-700">
+                              • Chưa TM: {formatCurrency(d11Diff.unexplainedAmount, sep)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                   </td>
                   <td
                     className={`tabular-nums p-3 text-right font-semibold ${

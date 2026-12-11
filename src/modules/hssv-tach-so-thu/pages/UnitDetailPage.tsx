@@ -31,6 +31,7 @@ import { UncPickerModal, type UncPickerSelectionItem } from '../components/UncPi
 import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
 import { calculateAdjustment, resolveAdjustmentDefaultFlags } from '../engine/cum-calc';
+import { summarizeD11ExplainedDiff } from '../engine/d11-reconcile';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
 import {
   formatThuLaoPercent,
@@ -830,43 +831,12 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     d11UnexplainedDiffAmount,
     d11AutoAdjustedDiffAmount,
   } = useMemo(() => {
-    let unexplainedCount = 0;
-    let explainedDec = new Decimal(0);
-    let unexplainedDec = new Decimal(0);
-    let autoAdjDec = new Decimal(0);
-
-    for (const item of summary.d11Reconcile.items) {
-      if (item.chenhLech === 0) continue;
-      if (item.status === 'matched_within_tolerance') {
-        autoAdjDec = autoAdjDec.plus(item.chenhLech);
-        continue;
-      }
-      const needsExplain =
-        item.status === 'only_on_d11' ||
-        item.status === 'only_on_ps' ||
-        item.status === 'mismatch_over_threshold';
-      if (!needsExplain) continue;
-
-      const label = item.nguyenNhan?.trim();
-      const meta = label ? reasonsByCat.chenh_lech_d11.find((r) => r.label === label) : undefined;
-      const isExplained =
-        Boolean(label) &&
-        Boolean(meta) &&
-        (!meta?.requireDetail || Boolean(item.thuyetMinh?.trim()));
-
-      if (isExplained) {
-        explainedDec = explainedDec.plus(item.chenhLech);
-      } else {
-        unexplainedCount++;
-        unexplainedDec = unexplainedDec.plus(item.chenhLech);
-      }
-    }
-
+    const s = summarizeD11ExplainedDiff(summary.d11Reconcile.items, reasonsByCat.chenh_lech_d11);
     return {
-      unexplainedD11Count: unexplainedCount,
-      d11ExplainedDiffAmount: explainedDec.toNumber(),
-      d11UnexplainedDiffAmount: unexplainedDec.toNumber(),
-      d11AutoAdjustedDiffAmount: autoAdjDec.toNumber(),
+      unexplainedD11Count: s.unexplainedCount,
+      d11ExplainedDiffAmount: s.explainedAmount,
+      d11UnexplainedDiffAmount: s.unexplainedAmount,
+      d11AutoAdjustedDiffAmount: s.autoAdjustedAmount,
     };
   }, [summary.d11Reconcile.items, reasonsByCat.chenh_lech_d11]);
 
