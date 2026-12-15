@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import type { ContentTable } from 'pdfmake/interfaces';
 import type { KyBaoCao, SystemSettings } from '@core/types';
 import { buildFiveReports } from '../../engine/reports';
 import type { UnitSummaryResult } from '../../types';
-import { buildReportPrintHtml } from '../report-pdf-exporter';
+import {
+  buildReportPdfDocDefinition,
+  createPdfMakeInstance,
+  type ReportExportTarget,
+} from '../report-pdf-exporter';
 
 const mockKy: KyBaoCao = {
   id: 'ky-2026',
@@ -108,27 +113,53 @@ function makeSummary(): UnitSummaryResult {
   };
 }
 
-describe('report-pdf-exporter', () => {
-  it('renders single report HTML with escaped text and formatted numbers', () => {
+describe('report-pdf-exporter (pdfmake)', () => {
+  it('ensures every table row matches table.widths length for all 6 report targets', () => {
     const bundle = buildFiveReports([makeSummary()], 12);
-    const html = buildReportPrintHtml('bangtach', bundle, mockKy, mockSettings);
+    const targets: ReportExportTarget[] = [
+      'bangtach',
+      'csskbd',
+      'thulao',
+      'd11',
+      'c12',
+      'tinhtrang',
+      'all',
+    ];
 
-    expect(html).toContain('BẢNG TÁCH SỐ THU ĐỐI TƯỢNG HỌC SINH, SINH VIÊN KỲ BÁO CÁO NĂM 2026');
-    expect(html).toContain('Trường THPT &lt;Test&gt; &amp; Mẫu');
-    expect(html).toContain('12.000.000');
-    expect(html).not.toContain('class="report-section page-break"');
+    for (const target of targets) {
+      const docDef = buildReportPdfDocDefinition(target, bundle, mockKy, mockSettings);
+      const content = Array.isArray(docDef.content) ? docDef.content : [docDef.content];
+      for (const item of content) {
+        if (item && typeof item === 'object' && 'table' in item) {
+          const tbl = (item as ContentTable).table;
+          const expectedCols = tbl.widths?.length ?? 0;
+          expect(expectedCols).toBeGreaterThan(0);
+          for (const row of tbl.body) {
+            expect(row.length).toBe(expectedCols);
+          }
+        }
+      }
+    }
+
+    const allDoc = buildReportPdfDocDefinition('all', bundle, mockKy, mockSettings);
+    const allContent = Array.isArray(allDoc.content) ? allDoc.content : [];
+    const pageBreaks = allContent.filter(
+      (c) => c && typeof c === 'object' && 'pageBreak' in c && c.pageBreak === 'before'
+    );
+    expect(pageBreaks).toHaveLength(5);
   });
 
-  it('renders all 6 reports with page breaks when target is all', () => {
+  it('generates a valid non-empty %PDF- binary buffer for all 6 reports combined', async () => {
     const bundle = buildFiveReports([makeSummary()], 12);
-    const html = buildReportPrintHtml('all', bundle, mockKy, mockSettings);
+    const docDef = buildReportPdfDocDefinition('all', bundle, mockKy, mockSettings);
+    const pdfMake = await createPdfMakeInstance();
 
-    expect(html).toContain('BẢNG TÁCH SỐ THU');
-    expect(html).toContain('CHĂM SÓC SỨC KHỎE BAN ĐẦU (5%)');
-    expect(html).toContain('CHI THÙ LAO');
-    expect(html).toContain('ĐỐI CHIẾU 2 CHIỀU D11a-TS');
-    expect(html).toContain('ĐỐI CHIẾU C12-TS');
-    expect(html).toContain('TÌNH TRẠNG RÀ SOÁT ĐƠN VỊ THEO CHUYÊN QUẢN');
-    expect((html.match(/class="report-section page-break"/g) ?? []).length).toBe(5);
+    const buffer = await new Promise<Uint8Array>((resolve) => {
+      pdfMake.createPdf(docDef).getBuffer((buf) => resolve(buf));
+    });
+
+    expect(buffer.byteLength).toBeGreaterThan(5_000);
+    const header = new TextDecoder().decode(buffer.slice(0, 5));
+    expect(header).toBe('%PDF-');
   });
 });

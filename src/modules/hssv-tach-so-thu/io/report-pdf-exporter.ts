@@ -1,3 +1,10 @@
+import type {
+  Content,
+  ContentTable,
+  TableCell,
+  TableLayout,
+  TDocumentDefinitions,
+} from 'pdfmake/interfaces';
 import { formatCurrency } from '@core/math/decimal';
 import type { KyBaoCao, SystemSettings } from '@core/types';
 import type { FiveReportsBundle } from '../engine/reports';
@@ -20,734 +27,885 @@ const D11_STATUS_TEXT: Record<D11MatchStatus, string> = {
   only_on_d11: 'Chỉ có trên D11a-TS',
 };
 
-function escapeHtml(raw: string | number | null | undefined): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const TABLE_LAYOUT: TableLayout = {
+  hLineWidth: () => 0.5,
+  vLineWidth: () => 0.5,
+  hLineColor: () => '#475569',
+  vLineColor: () => '#475569',
+  paddingLeft: () => 3,
+  paddingRight: () => 3,
+  paddingTop: () => 2.5,
+  paddingBottom: () => 2.5,
+};
 
 function fmt(val: number, settings: SystemSettings): string {
   return formatCurrency(val, settings.thousandSeparator);
 }
 
-function buildSectionHeader(settings: SystemSettings, title: string): string {
+function th(
+  text: string,
+  extra?: Partial<Record<string, unknown>>
+): TableCell {
+  return {
+    text,
+    style: 'tableHeader',
+    alignment: 'center',
+    fillColor: '#e8f1fa',
+    ...extra,
+  } as TableCell;
+}
+
+function codeTh(text: string): TableCell {
+  return {
+    text,
+    style: 'tableCode',
+    alignment: 'center',
+    fillColor: '#f1f5f9',
+  };
+}
+
+function td(
+  text: string | number,
+  alignment: 'left' | 'center' | 'right' = 'left',
+  bold = false,
+  fillColor?: string
+): TableCell {
+  return {
+    text: String(text),
+    alignment,
+    bold,
+    ...(fillColor ? { fillColor } : {}),
+  };
+}
+
+function buildSectionHeader(
+  settings: SystemSettings,
+  title: string,
+  pageBreakBefore: boolean
+): Content[] {
   const now = new Date();
   const dateStr = `Ngày ${String(now.getDate()).padStart(2, '0')} tháng ${String(now.getMonth() + 1).padStart(2, '0')} năm ${now.getFullYear()}`;
-  return `
-    <div class="agency-header">
-      <div class="agency-left">
-        <div class="org-name">${escapeHtml(settings.organizationName)}</div>
-        <div class="dept-name">${escapeHtml(settings.departmentName)}</div>
-      </div>
-      <div class="agency-right">
-        <div class="nation">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-        <div class="motto">Độc lập - Tự do - Hạnh phúc</div>
-      </div>
-    </div>
-    <h1 class="report-title">${escapeHtml(title)}</h1>
-    <div class="report-date">${dateStr}</div>
-  `;
+
+  return [
+    {
+      layout: 'noBorders',
+      ...(pageBreakBefore ? { pageBreak: 'before' as const } : {}),
+      table: {
+        widths: ['*', '*'],
+        body: [
+          [
+            {
+              stack: [
+                { text: settings.organizationName, bold: true, fontSize: 9 },
+                { text: settings.departmentName, bold: true, fontSize: 9 },
+              ],
+              alignment: 'left',
+            },
+            {
+              stack: [
+                { text: 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', bold: true, fontSize: 9 },
+                {
+                  text: 'Độc lập - Tự do - Hạnh phúc',
+                  bold: true,
+                  decoration: 'underline',
+                  fontSize: 9,
+                },
+              ],
+              alignment: 'center',
+            },
+          ],
+        ],
+      },
+      margin: [0, 0, 0, 6],
+    },
+    {
+      text: title,
+      fontSize: 11,
+      bold: true,
+      alignment: 'center',
+      margin: [0, 2, 0, 2],
+    },
+    {
+      text: dateStr,
+      fontSize: 8.5,
+      italics: true,
+      alignment: 'center',
+      margin: [0, 0, 0, 6],
+    },
+  ];
 }
 
-function buildSignatureFooter(): string {
-  return `
-    <div class="signature-block">
-      <div class="sig-col">
-        <div class="sig-title">NGƯỜI LẬP BIỂU</div>
-        <div class="sig-note">(Ký, ghi rõ họ tên)</div>
-      </div>
-      <div class="sig-col">
-        <div class="sig-title">TRƯỞNG PHÒNG / LÃNH ĐẠO DUYỆT</div>
-        <div class="sig-note">(Ký, ghi rõ họ tên)</div>
-      </div>
-    </div>
-  `;
+function buildSignatureFooter(): Content {
+  return {
+    unbreakable: true,
+    layout: 'noBorders',
+    margin: [0, 12, 0, 0],
+    table: {
+      widths: ['*', '*'],
+      body: [
+        [
+          {
+            stack: [
+              { text: 'NGƯỜI LẬP BIỂU', bold: true, fontSize: 9 },
+              { text: '(Ký, ghi rõ họ tên)', italics: true, fontSize: 8, margin: [0, 2, 0, 0] },
+            ],
+            alignment: 'center',
+          },
+          {
+            stack: [
+              { text: 'TRƯỞNG PHÒNG / LÃNH ĐẠO DUYỆT', bold: true, fontSize: 9 },
+              { text: '(Ký, ghi rõ họ tên)', italics: true, fontSize: 8, margin: [0, 2, 0, 0] },
+            ],
+            alignment: 'center',
+          },
+        ],
+      ],
+    },
+  };
 }
 
-function buildBangTachHtml(
+function buildBangTachSection(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
   const y1 = ky.namHienTai;
   const y2 = ky.namSau;
   const t = bundle.bangTach.totals;
 
-  const rowsHtml = bundle.bangTach.rows
-    .map(
-      (r) => `
-      <tr>
-        <td class="c">${r.stt}</td>
-        <td class="c mono">${escapeHtml(r.maDonViMoi ?? '')}</td>
-        <td class="l">${escapeHtml(r.tenDonVi)}</td>
-        <td class="r b">${fmt(r.tongSoThe, settings)}</td>
-        <td class="r">${fmt(r.theY1, settings)}</td>
-        <td class="r">${fmt(r.theY2, settings)}</td>
-        <td class="r b">${fmt(r.tongThucThu, settings)}</td>
-        <td class="r">${fmt(r.thucThuY1, settings)}</td>
-        <td class="r">${fmt(r.thucThuY2, settings)}</td>
-        <td class="r">${fmt(r.tongHoanTra, settings)}</td>
-        <td class="r">${fmt(r.hoanTraY1, settings)}</td>
-        <td class="r">${fmt(r.hoanTraY2, settings)}</td>
-        <td class="r b">${fmt(r.sauTruHoanTra, settings)}</td>
-        <td class="r">${fmt(r.hssvDongY1, settings)}</td>
-        <td class="r">${fmt(r.hssvDongY2, settings)}</td>
-        <td class="r">${fmt(r.nsHoTroY1, settings)}</td>
-        <td class="r">${fmt(r.nsHoTroY2, settings)}</td>
-      </tr>`
-    )
-    .join('');
+  const headerRows: TableCell[][] = [
+    [
+      th('STT', { rowSpan: 2 }),
+      th('Mã ĐV', { rowSpan: 2 }),
+      th('Tên đơn vị', { rowSpan: 2 }),
+      th('Tổng số thẻ', { rowSpan: 2 }),
+      th('Trong đó', { colSpan: 2 }),
+      {},
+      th(`Thực thu năm ${y1}`, { rowSpan: 2 }),
+      th('Trong đó', { colSpan: 2 }),
+      {},
+      th('Thoái thu trong năm', { rowSpan: 2 }),
+      th('Trong đó', { colSpan: 2 }),
+      {},
+      th('Sau khi trừ thoái thu', { rowSpan: 2 }),
+      th('Trong đó', { colSpan: 2 }),
+      {},
+      th('NSNN hỗ trợ', { colSpan: 2 }),
+      {},
+    ],
+    [
+      {},
+      {},
+      {},
+      {},
+      th(`Năm ${y1}`),
+      th(`Năm ${y2}`),
+      {},
+      th(`HSD ${y1}`),
+      th(`HSD ${y2}`),
+      {},
+      th(`HSD ${y1}`),
+      th(`HSD ${y2}`),
+      {},
+      th(`HSD ${y1}`),
+      th(`HSD ${y2}`),
+      th(`HSD ${y1}`),
+      th(`HSD ${y2}`),
+    ],
+    ['A', 'B', 'C', '1=2+3', '2', '3', '4=5+6', '5', '6', '7=8+9', '8', '9', '10=4-7', '11', '12', '13', '14'].map(
+      codeTh
+    ),
+  ];
 
-  return `
-    ${buildSectionHeader(settings, `BẢNG TÁCH SỐ THU ĐỐI TƯỢNG HỌC SINH, SINH VIÊN KỲ BÁO CÁO NĂM ${y1}`)}
-    <table>
-      <thead>
-        <tr>
-          <th rowspan="2">STT</th>
-          <th rowspan="2">Mã ĐV</th>
-          <th rowspan="2" style="min-width:130px;">Tên đơn vị</th>
-          <th rowspan="2">Tổng số thẻ</th>
-          <th colspan="2">Trong đó</th>
-          <th rowspan="2">Số tiền thực thu năm ${y1}</th>
-          <th colspan="2">Trong đó</th>
-          <th rowspan="2">Thoái thu trong năm</th>
-          <th colspan="2">Trong đó</th>
-          <th rowspan="2">Số tiền sau khi trừ thoái thu</th>
-          <th colspan="2">Trong đó</th>
-          <th colspan="2">NSNN hỗ trợ</th>
-        </tr>
-        <tr>
-          <th>Năm ${y1}</th>
-          <th>Năm ${y2}</th>
-          <th>Thu cho HSD ${y1}</th>
-          <th>Thu cho HSD ${y2}</th>
-          <th>HSD ${y1}</th>
-          <th>HSD ${y2}</th>
-          <th>Thu cho HSD ${y1}</th>
-          <th>Thu cho HSD ${y2}</th>
-          <th>HSD ${y1}</th>
-          <th>HSD ${y2}</th>
-        </tr>
-        <tr class="col-code">
-          ${['A', 'B', 'C', '1=2+3', '2', '3', '4=5+6', '5', '6', '7=8+9', '8', '9', '10=4-7=11+12', '11', '12', '13', '14']
-            .map((c) => `<th>${c}</th>`)
-            .join('')}
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-        <tr class="total-row">
-          <td colspan="3" class="c">Tổng cộng</td>
-          <td class="r">${fmt(t.tongSoThe, settings)}</td>
-          <td class="r">${fmt(t.theY1, settings)}</td>
-          <td class="r">${fmt(t.theY2, settings)}</td>
-          <td class="r">${fmt(t.tongThucThu, settings)}</td>
-          <td class="r">${fmt(t.thucThuY1, settings)}</td>
-          <td class="r">${fmt(t.thucThuY2, settings)}</td>
-          <td class="r">${fmt(t.tongHoanTra, settings)}</td>
-          <td class="r">${fmt(t.hoanTraY1, settings)}</td>
-          <td class="r">${fmt(t.hoanTraY2, settings)}</td>
-          <td class="r">${fmt(t.sauTruHoanTra, settings)}</td>
-          <td class="r">${fmt(t.hssvDongY1, settings)}</td>
-          <td class="r">${fmt(t.hssvDongY2, settings)}</td>
-          <td class="r">${fmt(t.nsHoTroY1, settings)}</td>
-          <td class="r">${fmt(t.nsHoTroY2, settings)}</td>
-        </tr>
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const dataRows: TableCell[][] = bundle.bangTach.rows.map((r) => [
+    td(r.stt, 'center'),
+    td(r.maDonViMoi ?? '', 'center'),
+    td(r.tenDonVi, 'left'),
+    td(fmt(r.tongSoThe, settings), 'right', true),
+    td(fmt(r.theY1, settings), 'right'),
+    td(fmt(r.theY2, settings), 'right'),
+    td(fmt(r.tongThucThu, settings), 'right', true),
+    td(fmt(r.thucThuY1, settings), 'right'),
+    td(fmt(r.thucThuY2, settings), 'right'),
+    td(fmt(r.tongHoanTra, settings), 'right'),
+    td(fmt(r.hoanTraY1, settings), 'right'),
+    td(fmt(r.hoanTraY2, settings), 'right'),
+    td(fmt(r.sauTruHoanTra, settings), 'right', true),
+    td(fmt(r.hssvDongY1, settings), 'right'),
+    td(fmt(r.hssvDongY2, settings), 'right'),
+    td(fmt(r.nsHoTroY1, settings), 'right'),
+    td(fmt(r.nsHoTroY2, settings), 'right'),
+  ]);
+
+  const totalRow: TableCell[] = [
+    { text: 'Tổng cộng', colSpan: 3, alignment: 'center', bold: true, fillColor: '#f1f5f9' },
+    {},
+    {},
+    td(fmt(t.tongSoThe, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.theY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.theY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongThucThu, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.thucThuY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.thucThuY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongHoanTra, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.hoanTraY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.hoanTraY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.sauTruHoanTra, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.hssvDongY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.hssvDongY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.nsHoTroY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.nsHoTroY2, settings), 'right', true, '#f1f5f9'),
+  ];
+
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 6.5,
+    table: {
+      headerRows: 3,
+      dontBreakRows: true,
+      widths: [18, 42, '*', 34, 28, 28, 46, 44, 44, 44, 42, 42, 46, 44, 44, 44, 44],
+      body: [...headerRows, ...dataRows, totalRow],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `BẢNG TÁCH SỐ THU ĐỐI TƯỢNG HỌC SINH, SINH VIÊN KỲ BÁO CÁO NĂM ${y1}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-function buildCsskbdHtml(
+function buildCsskbdSection(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
   const y1 = ky.namHienTai;
   const y2 = ky.namSau;
   const t = bundle.csskbd.totals;
 
-  const rowsHtml = bundle.csskbd.rows
-    .map(
-      (r) => `
-      <tr>
-        <td class="c">${r.stt}</td>
-        <td class="c mono">${escapeHtml(r.maDonViMoi ?? '')}</td>
-        <td class="l">${escapeHtml(r.tenDonVi)}</td>
-        <td class="r">${fmt(r.cot1DtNamTruoc, settings)}</td>
-        <td class="r">${fmt(r.cot2NsNamTruoc, settings)}</td>
-        <td class="r">${fmt(r.cot3DtNamNayY1, settings)}</td>
-        <td class="r">${fmt(r.cot4NsNamNayY1, settings)}</td>
-        <td class="r">${fmt(r.cot5DtNamNayY2, settings)}</td>
-        <td class="r">${fmt(r.cot6NsNamNayY2, settings)}</td>
-        <td class="r">${fmt(r.cot7PhaiTrichChuan, settings)}</td>
-        <td class="c b">${r.cot7aSoThang}</td>
-        <td class="r">${fmt(r.cot7bCanCuTrich, settings)}</td>
-        <td class="r b">${fmt(r.cot7cSauDieuChinh, settings)}</td>
-        <td class="r">${fmt(r.cot8TreEmNoiTinh, settings)}</td>
-        <td class="r">${fmt(r.cot9TreEmNgoaiTinh, settings)}</td>
-        <td class="r">${fmt(r.cot10KhacNoiTinh, settings)}</td>
-        <td class="r">${fmt(r.cot11KhacNgoaiTinh, settings)}</td>
-        <td class="r b">${fmt(r.cot12TongPhaiTrich, settings)}</td>
-        <td class="r">${fmt(r.cot13DaTrich, settings)}</td>
-        <td class="r b">${fmt(r.cot14ConPhaiTrich, settings)}</td>
-        <td class="l">${escapeHtml(r.cot15GhiChu)}</td>
-      </tr>`
-    )
-    .join('');
+  const headerRows: TableCell[][] = [
+    [
+      th('STT', { rowSpan: 3 }),
+      th('Mã ĐV', { rowSpan: 3 }),
+      th('Tên đơn vị', { rowSpan: 3 }),
+      th(`Thu ${y1 - 1} cho HSD ${y1}`, { colSpan: 2 }),
+      {},
+      th(`Thu ${y1} cho HSD ${y1}`, { colSpan: 2 }),
+      {},
+      th(`Thu ${y1} cho HSD ${y2}`, { colSpan: 2 }),
+      {},
+      th('Phải trích tại trường', { rowSpan: 3 }),
+      th('ĐC theo tháng đủ ĐK', { colSpan: 3 }),
+      {},
+      {},
+      th('Trích HSSV ĐT khác', { colSpan: 4 }),
+      {},
+      {},
+      {},
+      th(`Tổng phải trích ${y1}`, { rowSpan: 3 }),
+      th('Đã trích', { rowSpan: 3 }),
+      th('Còn phải trích', { rowSpan: 3 }),
+      th('Ghi chú', { rowSpan: 3 }),
+    ],
+    [
+      {},
+      {},
+      {},
+      th('ĐT đóng', { rowSpan: 2 }),
+      th('NSNN', { rowSpan: 2 }),
+      th('ĐT đóng', { rowSpan: 2 }),
+      th('NSNN', { rowSpan: 2 }),
+      th('ĐT đóng', { rowSpan: 2 }),
+      th('NSNN', { rowSpan: 2 }),
+      {},
+      th('Tháng ĐK', { rowSpan: 2 }),
+      th('Căn cứ trích', { rowSpan: 2 }),
+      th('Sau ĐC', { rowSpan: 2 }),
+      th('Trẻ em', { colSpan: 2 }),
+      {},
+      th('ĐT khác', { colSpan: 2 }),
+      {},
+      {},
+      {},
+      {},
+      {},
+    ],
+    [
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      th('Nội tỉnh'),
+      th('Ngoại tỉnh'),
+      th('Nội tỉnh'),
+      th('Ngoại tỉnh'),
+      {},
+      {},
+      {},
+      {},
+    ],
+    ['A', 'B', 'C', '1', '2', '3', '4', '5', '6', '7', '7a', '7b', '7c', '8', '9', '10', '11', '12', '13', '14', '15'].map(
+      codeTh
+    ),
+  ];
 
-  return `
-    ${buildSectionHeader(settings, `BẢNG TỔNG HỢP KINH PHÍ CHĂM SÓC SỨC KHỎE BAN ĐẦU (5%) NĂM ${y1}`)}
-    <table class="dense-table">
-      <thead>
-        <tr>
-          <th rowspan="3">STT</th>
-          <th rowspan="3">Mã ĐV</th>
-          <th rowspan="3" style="min-width:110px;">Tên đơn vị</th>
-          <th colspan="2">Số thu ${y1 - 1} cho HSD ${y1}</th>
-          <th colspan="2">Số thu ${y1} cho HSD ${y1}</th>
-          <th colspan="2">Số thu ${y1} cho HSD ${y2}</th>
-          <th rowspan="3">Số phải trích CSSKBĐ tại trường</th>
-          <th colspan="3">Điều chỉnh theo số tháng đủ ĐK</th>
-          <th colspan="4">Số phải trích cho HSSV đối tượng khác</th>
-          <th rowspan="3">Tổng phải trích năm ${y1}</th>
-          <th rowspan="3">Số đã trích</th>
-          <th rowspan="3">Số còn phải trích</th>
-          <th rowspan="3">Ghi chú</th>
-        </tr>
-        <tr>
-          <th rowspan="2">ĐT đóng</th>
-          <th rowspan="2">NSNN</th>
-          <th rowspan="2">ĐT đóng</th>
-          <th rowspan="2">NSNN</th>
-          <th rowspan="2">ĐT đóng</th>
-          <th rowspan="2">NSNN</th>
-          <th rowspan="2">Tháng ĐK</th>
-          <th rowspan="2">Căn cứ trích</th>
-          <th rowspan="2">Sau ĐC</th>
-          <th colspan="2">Trẻ em</th>
-          <th colspan="2">ĐT khác</th>
-        </tr>
-        <tr>
-          <th>Nội tỉnh</th>
-          <th>Ngoại tỉnh</th>
-          <th>Nội tỉnh</th>
-          <th>Ngoại tỉnh</th>
-        </tr>
-        <tr class="col-code">
-          ${['A', 'B', 'C', '1', '2', '3', '4', '5', '6', '7=(1+2+3+4)*5%', '7a', '7b', '7c', '8', '9', '10', '11', '12=7c+8+9+10+11', '13', '14=12-13', '15']
-            .map((c) => `<th>${c}</th>`)
-            .join('')}
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-        <tr class="total-row">
-          <td colspan="3" class="c">Tổng cộng</td>
-          <td class="r">${fmt(t.cot1DtNamTruoc, settings)}</td>
-          <td class="r">${fmt(t.cot2NsNamTruoc, settings)}</td>
-          <td class="r">${fmt(t.cot3DtNamNayY1, settings)}</td>
-          <td class="r">${fmt(t.cot4NsNamNayY1, settings)}</td>
-          <td class="r">${fmt(t.cot5DtNamNayY2, settings)}</td>
-          <td class="r">${fmt(t.cot6NsNamNayY2, settings)}</td>
-          <td class="r">${fmt(t.cot7PhaiTrichChuan, settings)}</td>
-          <td class="c"></td>
-          <td class="r">${fmt(t.cot7bCanCuTrich, settings)}</td>
-          <td class="r">${fmt(t.cot7cSauDieuChinh, settings)}</td>
-          <td class="r">${fmt(t.cot8TreEmNoiTinh, settings)}</td>
-          <td class="r">${fmt(t.cot9TreEmNgoaiTinh, settings)}</td>
-          <td class="r">${fmt(t.cot10KhacNoiTinh, settings)}</td>
-          <td class="r">${fmt(t.cot11KhacNgoaiTinh, settings)}</td>
-          <td class="r">${fmt(t.cot12TongPhaiTrich, settings)}</td>
-          <td class="r">${fmt(t.cot13DaTrich, settings)}</td>
-          <td class="r">${fmt(t.cot14ConPhaiTrich, settings)}</td>
-          <td></td>
-        </tr>
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const dataRows: TableCell[][] = bundle.csskbd.rows.map((r) => [
+    td(r.stt, 'center'),
+    td(r.maDonViMoi ?? '', 'center'),
+    td(r.tenDonVi, 'left'),
+    td(fmt(r.cot1DtNamTruoc, settings), 'right'),
+    td(fmt(r.cot2NsNamTruoc, settings), 'right'),
+    td(fmt(r.cot3DtNamNayY1, settings), 'right'),
+    td(fmt(r.cot4NsNamNayY1, settings), 'right'),
+    td(fmt(r.cot5DtNamNayY2, settings), 'right'),
+    td(fmt(r.cot6NsNamNayY2, settings), 'right'),
+    td(fmt(r.cot7PhaiTrichChuan, settings), 'right'),
+    td(r.cot7aSoThang, 'center', true),
+    td(fmt(r.cot7bCanCuTrich, settings), 'right'),
+    td(fmt(r.cot7cSauDieuChinh, settings), 'right', true),
+    td(fmt(r.cot8TreEmNoiTinh, settings), 'right'),
+    td(fmt(r.cot9TreEmNgoaiTinh, settings), 'right'),
+    td(fmt(r.cot10KhacNoiTinh, settings), 'right'),
+    td(fmt(r.cot11KhacNgoaiTinh, settings), 'right'),
+    td(fmt(r.cot12TongPhaiTrich, settings), 'right', true),
+    td(fmt(r.cot13DaTrich, settings), 'right'),
+    td(fmt(r.cot14ConPhaiTrich, settings), 'right', true),
+    td(r.cot15GhiChu, 'left'),
+  ]);
+
+  const totalRow: TableCell[] = [
+    { text: 'Tổng cộng', colSpan: 3, alignment: 'center', bold: true, fillColor: '#f1f5f9' },
+    {},
+    {},
+    td(fmt(t.cot1DtNamTruoc, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot2NsNamTruoc, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot3DtNamNayY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot4NsNamNayY1, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot5DtNamNayY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot6NsNamNayY2, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot7PhaiTrichChuan, settings), 'right', true, '#f1f5f9'),
+    td('', 'center', true, '#f1f5f9'),
+    td(fmt(t.cot7bCanCuTrich, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot7cSauDieuChinh, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot8TreEmNoiTinh, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot9TreEmNgoaiTinh, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot10KhacNoiTinh, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot11KhacNgoaiTinh, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot12TongPhaiTrich, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot13DaTrich, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.cot14ConPhaiTrich, settings), 'right', true, '#f1f5f9'),
+    td('', 'left', true, '#f1f5f9'),
+  ];
+
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 5.5,
+    table: {
+      headerRows: 4,
+      dontBreakRows: true,
+      widths: [15, 34, '*', 34, 34, 34, 34, 34, 34, 36, 20, 36, 36, 30, 30, 30, 30, 38, 34, 36, 42],
+      body: [...headerRows, ...dataRows, totalRow],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `BẢNG TỔNG HỢP KINH PHÍ CHĂM SÓC SỨC KHỎE BAN ĐẦU (5%) NĂM ${y1}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-function buildThuLaoHtml(
+function buildThuLaoSection(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
   const y1 = ky.namHienTai;
   const t = bundle.thuLao.totals;
 
-  const rowsHtml = bundle.thuLao.rows
-    .map(
-      (r) => `
-      <tr>
-        <td class="c">${r.stt}</td>
-        <td class="c mono">${escapeHtml(r.maDonViMoi ?? '')}</td>
-        <td class="l">${escapeHtml(r.tenDonVi)}</td>
-        <td class="r b">${fmt(r.tongSoThe, settings)}</td>
-        <td class="r b">${fmt(r.tongThucThu, settings)}</td>
-        <td class="r">${fmt(r.duoi6The, settings)}</td>
-        <td class="r">${fmt(r.duoi6Tien, settings)}</td>
-        <td class="r">${fmt(r.tu6Den11The, settings)}</td>
-        <td class="r">${fmt(r.tu6Den11Tien, settings)}</td>
-        <td class="r">${fmt(r.tu12The, settings)}</td>
-        <td class="r">${fmt(r.tu12Tien, settings)}</td>
-        <td class="r">${fmt(r.dieuChinh12Thang, settings)}</td>
-        <td class="r b">${fmt(r.phaiChi, settings)}</td>
-        <td class="r">${fmt(r.daChi, settings)}</td>
-        <td class="r b">${fmt(r.conPhaiChi, settings)}</td>
-        <td class="l">${escapeHtml(r.ghiChu)}</td>
-      </tr>`
-    )
-    .join('');
+  const headerRows: TableCell[][] = [
+    [
+      th('STT', { rowSpan: 2 }),
+      th('Mã ĐV', { rowSpan: 2 }),
+      th('Tên đơn vị', { rowSpan: 2 }),
+      th('Tổng số thẻ', { rowSpan: 2 }),
+      th(`Thực thu năm ${y1}`, { rowSpan: 2 }),
+      th('HSD dưới 06 tháng', { colSpan: 2 }),
+      {},
+      th('HSD 06 đến < 12 tháng', { colSpan: 2 }),
+      {},
+      th('HSD từ 12 tháng trở lên', { colSpan: 2 }),
+      {},
+      th('ĐC thù lao (≥ 12T)', { rowSpan: 2 }),
+      th(`Thù lao phải chi ${y1}`, { rowSpan: 2 }),
+      th('Đã chi', { rowSpan: 2 }),
+      th('Còn phải chi', { rowSpan: 2 }),
+      th('Ghi chú', { rowSpan: 2 }),
+    ],
+    [
+      {},
+      {},
+      {},
+      {},
+      {},
+      th('Số thẻ'),
+      th('Thực thu'),
+      th('Số thẻ'),
+      th('Thực thu'),
+      th('Số thẻ'),
+      th('Thực thu'),
+      {},
+      {},
+      {},
+      {},
+      {},
+    ],
+    ['A', 'B', 'C', '1=3+5+7', '2=4+6+8', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12=10-11', '13'].map(
+      codeTh
+    ),
+  ];
 
-  return `
-    ${buildSectionHeader(settings, `BẢNG TỔNG HỢP CHI THÙ LAO ĐỐI TƯỢNG HỌC SINH, SINH VIÊN NĂM ${y1}`)}
-    <table>
-      <thead>
-        <tr>
-          <th rowspan="2">STT</th>
-          <th rowspan="2">Mã ĐV</th>
-          <th rowspan="2" style="min-width:130px;">Tên đơn vị</th>
-          <th rowspan="2">Tổng số thẻ</th>
-          <th rowspan="2">Số tiền thực thu năm ${y1}</th>
-          <th colspan="2">HSD dưới 06 tháng</th>
-          <th colspan="2">HSD từ 06 đến dưới 12 tháng</th>
-          <th colspan="2">HSD từ 12 tháng trở lên</th>
-          <th rowspan="2">Điều chỉnh thù lao (≥ 12 tháng)</th>
-          <th rowspan="2">Thù lao phải chi năm ${y1}</th>
-          <th rowspan="2">Thù lao đã chi</th>
-          <th rowspan="2">Thù lao còn phải chi</th>
-          <th rowspan="2">Ghi chú</th>
-        </tr>
-        <tr>
-          <th>Số thẻ</th>
-          <th>Thực thu</th>
-          <th>Số thẻ</th>
-          <th>Thực thu</th>
-          <th>Số thẻ</th>
-          <th>Thực thu</th>
-        </tr>
-        <tr class="col-code">
-          ${['A', 'B', 'C', '1=3+5+7', '2=4+6+8', '3', '4', '5', '6', '7', '8', '9', '10=(4*2,1%)+(6*2,52%)+(8*2,8%)+9', '11', '12=10-11', '13']
-            .map((c) => `<th>${c}</th>`)
-            .join('')}
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-        <tr class="total-row">
-          <td colspan="3" class="c">Tổng cộng</td>
-          <td class="r">${fmt(t.tongSoThe, settings)}</td>
-          <td class="r">${fmt(t.tongThucThu, settings)}</td>
-          <td class="r">${fmt(t.duoi6The, settings)}</td>
-          <td class="r">${fmt(t.duoi6Tien, settings)}</td>
-          <td class="r">${fmt(t.tu6Den11The, settings)}</td>
-          <td class="r">${fmt(t.tu6Den11Tien, settings)}</td>
-          <td class="r">${fmt(t.tu12The, settings)}</td>
-          <td class="r">${fmt(t.tu12Tien, settings)}</td>
-          <td class="r">${fmt(t.dieuChinh12Thang, settings)}</td>
-          <td class="r">${fmt(t.phaiChi, settings)}</td>
-          <td class="r">${fmt(t.daChi, settings)}</td>
-          <td class="r">${fmt(t.conPhaiChi, settings)}</td>
-          <td></td>
-        </tr>
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const dataRows: TableCell[][] = bundle.thuLao.rows.map((r) => [
+    td(r.stt, 'center'),
+    td(r.maDonViMoi ?? '', 'center'),
+    td(r.tenDonVi, 'left'),
+    td(fmt(r.tongSoThe, settings), 'right', true),
+    td(fmt(r.tongThucThu, settings), 'right', true),
+    td(fmt(r.duoi6The, settings), 'right'),
+    td(fmt(r.duoi6Tien, settings), 'right'),
+    td(fmt(r.tu6Den11The, settings), 'right'),
+    td(fmt(r.tu6Den11Tien, settings), 'right'),
+    td(fmt(r.tu12The, settings), 'right'),
+    td(fmt(r.tu12Tien, settings), 'right'),
+    td(fmt(r.dieuChinh12Thang, settings), 'right'),
+    td(fmt(r.phaiChi, settings), 'right', true),
+    td(fmt(r.daChi, settings), 'right'),
+    td(fmt(r.conPhaiChi, settings), 'right', true),
+    td(r.ghiChu, 'left'),
+  ]);
+
+  const totalRow: TableCell[] = [
+    { text: 'Tổng cộng', colSpan: 3, alignment: 'center', bold: true, fillColor: '#f1f5f9' },
+    {},
+    {},
+    td(fmt(t.tongSoThe, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongThucThu, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.duoi6The, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.duoi6Tien, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tu6Den11The, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tu6Den11Tien, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tu12The, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tu12Tien, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dieuChinh12Thang, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.phaiChi, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.daChi, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.conPhaiChi, settings), 'right', true, '#f1f5f9'),
+    td('', 'left', true, '#f1f5f9'),
+  ];
+
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 6.5,
+    table: {
+      headerRows: 3,
+      dontBreakRows: true,
+      widths: [18, 42, '*', 36, 48, 32, 46, 32, 46, 32, 46, 42, 48, 46, 48, 48],
+      body: [...headerRows, ...dataRows, totalRow],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `BẢNG TỔNG HỢP CHI THÙ LAO ĐỐI TƯỢNG HỌC SINH, SINH VIÊN NĂM ${y1}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-function buildD11Html(
+function buildD11Section(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
-  const rowsHtml =
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
+  const headerRow: TableCell[] = [
+    th('STT'),
+    th('Mã ĐV'),
+    th('Tên đơn vị'),
+    th('Chuyên quản'),
+    th('Đợt phát sinh'),
+    th('Trạng thái'),
+    th('Thù lao tính toán'),
+    th('Thù lao D11a-TS'),
+    th('Thù lao chốt'),
+    th('Chênh lệch'),
+    th('Nguyên nhân / Thuyết minh'),
+  ];
+
+  const dataRows: TableCell[][] =
     bundle.d11Reconcile.length === 0
-      ? `<tr><td colspan="11" class="c">Không có đợt chênh lệch D11a-TS.</td></tr>`
-      : bundle.d11Reconcile
-          .map(
-            (r, idx) => `
-      <tr>
-        <td class="c">${idx + 1}</td>
-        <td class="c mono">${escapeHtml(r.maDonViMoi ?? '')}</td>
-        <td class="l">${escapeHtml(r.tenDonVi)}</td>
-        <td class="c">${escapeHtml(r.chuyenQuan ?? '')}</td>
-        <td class="c mono">${escapeHtml(r.dotGocD11 ?? r.dotKey)}</td>
-        <td class="l">${escapeHtml(D11_STATUS_TEXT[r.status])}</td>
-        <td class="r">${fmt(r.thuLaoTinhToan, settings)}</td>
-        <td class="r">${fmt(r.thuLaoD11, settings)}</td>
-        <td class="r b">${fmt(r.thuLaoChot, settings)}</td>
-        <td class="r b">${fmt(r.chenhLech, settings)}</td>
-        <td class="l">${escapeHtml([r.nguyenNhan, r.thuyetMinh].filter(Boolean).join(' — '))}</td>
-      </tr>`
-          )
-          .join('');
+      ? [
+          [
+            { text: 'Không có đợt chênh lệch D11a-TS.', colSpan: 11, alignment: 'center' },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+          ],
+        ]
+      : bundle.d11Reconcile.map((r, idx) => [
+          td(idx + 1, 'center'),
+          td(r.maDonViMoi ?? '', 'center'),
+          td(r.tenDonVi, 'left'),
+          td(r.chuyenQuan ?? '', 'center'),
+          td(r.dotGocD11 ?? r.dotKey, 'center'),
+          td(D11_STATUS_TEXT[r.status], 'left'),
+          td(fmt(r.thuLaoTinhToan, settings), 'right'),
+          td(fmt(r.thuLaoD11, settings), 'right'),
+          td(fmt(r.thuLaoChot, settings), 'right', true),
+          td(fmt(r.chenhLech, settings), 'right', true),
+          td([r.nguyenNhan, r.thuyetMinh].filter(Boolean).join(' — '), 'left'),
+        ]);
 
-  return `
-    ${buildSectionHeader(settings, `BÁO CÁO CHI TIẾT ĐỐI CHIẾU 2 CHIỀU D11a-TS NĂM ${ky.namHienTai}`)}
-    <table>
-      <thead>
-        <tr>
-          <th>STT</th>
-          <th>Mã ĐV</th>
-          <th>Tên đơn vị</th>
-          <th>Chuyên quản</th>
-          <th>Đợt phát sinh</th>
-          <th>Trạng thái</th>
-          <th>Thù lao tính toán</th>
-          <th>Thù lao D11a-TS</th>
-          <th>Thù lao chốt</th>
-          <th>Chênh lệch</th>
-          <th>Nguyên nhân / Thuyết minh</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 7.5,
+    table: {
+      headerRows: 1,
+      dontBreakRows: true,
+      widths: [22, 48, 120, 56, 58, 78, 56, 56, 56, 56, '*'],
+      body: [headerRow, ...dataRows],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `BÁO CÁO CHI TIẾT ĐỐI CHIẾU 2 CHIỀU D11a-TS NĂM ${ky.namHienTai}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-function buildC12Html(
+function buildC12Section(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
   const thangKt = bundle.c12Reconcile[0]?.thangKt ?? 12;
-  const rowsHtml = bundle.c12Reconcile
-    .map(
-      (r) => `
-      <tr>
-        <td class="c">${r.stt}</td>
-        <td class="c mono">${escapeHtml(r.maDonViMoi ?? '')}</td>
-        <td class="l">${escapeHtml(r.tenDonVi)}</td>
-        <td class="c">${escapeHtml(r.chuyenQuan ?? '')}</td>
-        <td class="c">${r.thangKt}</td>
-        <td class="r">${fmt(r.soTheConHsd, settings)}</td>
-        <td class="r">${r.c12SoThe !== null ? fmt(r.c12SoThe, settings) : '-'}</td>
-        <td class="r b">${r.chenhLechThe !== null ? fmt(r.chenhLechThe, settings) : '-'}</td>
-        <td class="r">${fmt(r.tongTienConLai, settings)}</td>
-        <td class="r">${r.c12SoDuCuoiKy !== null ? fmt(r.c12SoDuCuoiKy, settings) : '-'}</td>
-        <td class="r b">${r.chenhLech !== null ? fmt(r.chenhLech, settings) : '-'}</td>
-        <td class="c">${
-          r.datYeuCau === null
-            ? 'Chưa import C12-TS'
-            : r.datYeuCau
-              ? 'Đạt yêu cầu'
-              : 'Còn chênh lệch'
-        }</td>
-      </tr>`
-    )
-    .join('');
+  const headerRow: TableCell[] = [
+    th('STT'),
+    th('Mã ĐV'),
+    th('Tên đơn vị'),
+    th('Chuyên quản'),
+    th('Tháng KT'),
+    th('Thẻ còn HSD'),
+    th('Số thẻ C12-TS'),
+    th('Chênh lệch thẻ'),
+    th('Tiền còn lại sau KT'),
+    th('Số dư tiền C12-TS'),
+    th('Chênh lệch tiền'),
+    th('Kết quả'),
+  ];
 
-  return `
-    ${buildSectionHeader(settings, `BÁO CÁO TỔNG HỢP ĐỐI CHIẾU C12-TS THÁNG ${thangKt}/${ky.namHienTai}`)}
-    <table>
-      <thead>
-        <tr>
-          <th>STT</th>
-          <th>Mã ĐV</th>
-          <th>Tên đơn vị</th>
-          <th>Chuyên quản</th>
-          <th>Tháng KT</th>
-          <th>Thẻ còn HSD</th>
-          <th>Số thẻ C12-TS</th>
-          <th>Chênh lệch thẻ</th>
-          <th>Tiền còn lại sau KT</th>
-          <th>Số dư tiền C12-TS</th>
-          <th>Chênh lệch tiền</th>
-          <th>Kết quả</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const dataRows: TableCell[][] =
+    bundle.c12Reconcile.length === 0
+      ? [
+          [
+            { text: 'Chưa có dữ liệu đơn vị.', colSpan: 12, alignment: 'center' },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+          ],
+        ]
+      : bundle.c12Reconcile.map((r) => [
+          td(r.stt, 'center'),
+          td(r.maDonViMoi ?? '', 'center'),
+          td(r.tenDonVi, 'left'),
+          td(r.chuyenQuan ?? '', 'center'),
+          td(r.thangKt, 'center'),
+          td(fmt(r.soTheConHsd, settings), 'right'),
+          td(r.c12SoThe !== null ? fmt(r.c12SoThe, settings) : '-', 'right'),
+          td(r.chenhLechThe !== null ? fmt(r.chenhLechThe, settings) : '-', 'right', true),
+          td(fmt(r.tongTienConLai, settings), 'right'),
+          td(r.c12SoDuCuoiKy !== null ? fmt(r.c12SoDuCuoiKy, settings) : '-', 'right'),
+          td(r.chenhLech !== null ? fmt(r.chenhLech, settings) : '-', 'right', true),
+          td(
+            r.datYeuCau === null
+              ? 'Chưa import C12-TS'
+              : r.datYeuCau
+                ? 'Đạt yêu cầu'
+                : 'Còn chênh lệch',
+            'center'
+          ),
+        ]);
+
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 7.5,
+    table: {
+      headerRows: 1,
+      dontBreakRows: true,
+      widths: [22, 48, '*', 56, 32, 48, 48, 48, 62, 62, 62, 72],
+      body: [headerRow, ...dataRows],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `BÁO CÁO TỔNG HỢP ĐỐI CHIẾU C12-TS THÁNG ${thangKt}/${ky.namHienTai}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-function buildReviewStatusHtml(
+function buildReviewStatusSection(
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
-  settings: SystemSettings
-): string {
+  settings: SystemSettings,
+  pageBreakBefore: boolean
+): Content[] {
   const thangKt = bundle.c12Reconcile[0]?.thangKt ?? 12;
   const t = bundle.reviewStatusBySpecialist.totals;
 
-  const rowsHtml = bundle.reviewStatusBySpecialist.rows
-    .map((r) => {
-      const cqLabel = r.hoTen ? `${r.chuyenQuan} (${r.hoTen})` : r.chuyenQuan;
-      return `
-      <tr>
-        <td class="c">${r.stt}</td>
-        <td class="l">${escapeHtml(cqLabel)}</td>
-        <td class="r b">${fmt(r.tongDonVi, settings)}</td>
-        <td class="r b">${fmt(r.dangRaSoat, settings)}</td>
-        <td class="r b">${fmt(r.dangRaSoatConVanDe, settings)}</td>
-        <td class="r">${fmt(r.dangRaSoatLechUnc, settings)}</td>
-        <td class="r">${fmt(r.dangRaSoatLechC12, settings)}</td>
-        <td class="r">${fmt(r.dangRaSoatChuaTmD11, settings)}</td>
-        <td class="r">${fmt(r.choDuyet, settings)}</td>
-        <td class="r">${fmt(r.daChotKhoa, settings)}</td>
-        <td class="r b">${r.tyLeHoanThanh}%</td>
-      </tr>`;
-    })
-    .join('');
+  const headerRows: TableCell[][] = [
+    [
+      th('STT', { rowSpan: 2 }),
+      th('Chuyên quản', { rowSpan: 2 }),
+      th('Tổng số ĐV', { rowSpan: 2 }),
+      th('Đang rà soát', { colSpan: 5 }),
+      {},
+      {},
+      {},
+      {},
+      th('Chờ duyệt', { rowSpan: 2 }),
+      th('Đã chốt khóa', { rowSpan: 2 }),
+      th('Tỷ lệ duyệt/khóa', { rowSpan: 2 }),
+    ],
+    [
+      {},
+      {},
+      {},
+      th('Tổng đang rà soát'),
+      th('ĐV còn lệch / chưa TM'),
+      th('Lệch UNC'),
+      th(`Lệch C12 (T${thangKt})`),
+      th('Chưa TM D11a-TS'),
+      {},
+      {},
+      {},
+    ],
+  ];
 
-  return `
-    ${buildSectionHeader(settings, `THỐNG KÊ TÌNH TRẠNG RÀ SOÁT ĐƠN VỊ THEO CHUYÊN QUẢN NĂM ${ky.namHienTai}`)}
-    <table>
-      <thead>
-        <tr>
-          <th rowspan="2">STT</th>
-          <th rowspan="2">Chuyên quản</th>
-          <th rowspan="2">Tổng số ĐV</th>
-          <th colspan="5">Đang rà soát</th>
-          <th rowspan="2">Chờ duyệt</th>
-          <th rowspan="2">Đã chốt khóa</th>
-          <th rowspan="2">Tỷ lệ duyệt/khóa</th>
-        </tr>
-        <tr>
-          <th>Tổng đang rà soát</th>
-          <th>ĐV còn lệch / chưa TM</th>
-          <th>Lệch UNC</th>
-          <th>Lệch C12 (T${thangKt})</th>
-          <th>Chưa TM D11a-TS</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-        <tr class="total-row">
-          <td colspan="2" class="c">Tổng cộng</td>
-          <td class="r">${fmt(t.tongDonVi, settings)}</td>
-          <td class="r">${fmt(t.dangRaSoat, settings)}</td>
-          <td class="r">${fmt(t.dangRaSoatConVanDe, settings)}</td>
-          <td class="r">${fmt(t.dangRaSoatLechUnc, settings)}</td>
-          <td class="r">${fmt(t.dangRaSoatLechC12, settings)}</td>
-          <td class="r">${fmt(t.dangRaSoatChuaTmD11, settings)}</td>
-          <td class="r">${fmt(t.choDuyet, settings)}</td>
-          <td class="r">${fmt(t.daChotKhoa, settings)}</td>
-          <td class="r">${t.tyLeHoanThanh}%</td>
-        </tr>
-      </tbody>
-    </table>
-    ${buildSignatureFooter()}
-  `;
+  const dataRows: TableCell[][] = bundle.reviewStatusBySpecialist.rows.map((r) => {
+    const cqLabel = r.hoTen ? `${r.chuyenQuan} (${r.hoTen})` : r.chuyenQuan;
+    return [
+      td(r.stt, 'center'),
+      td(cqLabel, 'left'),
+      td(fmt(r.tongDonVi, settings), 'right', true),
+      td(fmt(r.dangRaSoat, settings), 'right', true),
+      td(fmt(r.dangRaSoatConVanDe, settings), 'right', true),
+      td(fmt(r.dangRaSoatLechUnc, settings), 'right'),
+      td(fmt(r.dangRaSoatLechC12, settings), 'right'),
+      td(fmt(r.dangRaSoatChuaTmD11, settings), 'right'),
+      td(fmt(r.choDuyet, settings), 'right'),
+      td(fmt(r.daChotKhoa, settings), 'right'),
+      td(`${r.tyLeHoanThanh}%`, 'right', true),
+    ];
+  });
+
+  const totalRow: TableCell[] = [
+    { text: 'Tổng cộng', colSpan: 2, alignment: 'center', bold: true, fillColor: '#f1f5f9' },
+    {},
+    td(fmt(t.tongDonVi, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dangRaSoat, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dangRaSoatConVanDe, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dangRaSoatLechUnc, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dangRaSoatLechC12, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.dangRaSoatChuaTmD11, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.choDuyet, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.daChotKhoa, settings), 'right', true, '#f1f5f9'),
+    td(`${t.tyLeHoanThanh}%`, 'right', true, '#f1f5f9'),
+  ];
+
+  const tableBlock: ContentTable = {
+    layout: TABLE_LAYOUT,
+    fontSize: 8,
+    table: {
+      headerRows: 2,
+      dontBreakRows: true,
+      widths: [26, '*', 56, 62, 68, 54, 58, 66, 56, 62, 64],
+      body: [...headerRows, ...dataRows, totalRow],
+    },
+  };
+
+  return [
+    ...buildSectionHeader(
+      settings,
+      `THỐNG KÊ TÌNH TRẠNG RÀ SOÁT ĐƠN VỊ THEO CHUYÊN QUẢN NĂM ${ky.namHienTai}`,
+      pageBreakBefore
+    ),
+    tableBlock,
+    buildSignatureFooter(),
+  ];
 }
 
-export function buildReportPrintHtml(
+export function buildReportPdfDocDefinition(
   target: ReportExportTarget,
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
   settings: SystemSettings
-): string {
-  const sections: string[] = [];
-  if (target === 'all' || target === 'bangtach') sections.push(buildBangTachHtml(bundle, ky, settings));
-  if (target === 'all' || target === 'csskbd') sections.push(buildCsskbdHtml(bundle, ky, settings));
-  if (target === 'all' || target === 'thulao') sections.push(buildThuLaoHtml(bundle, ky, settings));
-  if (target === 'all' || target === 'd11') sections.push(buildD11Html(bundle, ky, settings));
-  if (target === 'all' || target === 'c12') sections.push(buildC12Html(bundle, ky, settings));
-  if (target === 'all' || target === 'tinhtrang') sections.push(buildReviewStatusHtml(bundle, ky, settings));
-
-  const docTitle =
-    target === 'all'
-      ? `Tong_hop_6_bao_cao_HSSV_${ky.maKy}`
-      : `Bao_cao_${target}_HSSV_${ky.maKy}`;
-
-  const bodyHtml = sections
-    .map((sec, idx) => `<section class="report-section${idx > 0 ? ' page-break' : ''}">${sec}</section>`)
-    .join('\n');
-
-  return `<!doctype html>
-<html lang="vi">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(docTitle)}</title>
-  <style>
-    @page {
-      size: A4 landscape;
-      margin: 8mm 10mm;
-    }
-    * {
-      box-sizing: border-box;
-    }
-    body {
-      font-family: "Times New Roman", Times, serif;
-      font-size: 9pt;
-      color: #0f172a;
-      margin: 0;
-      padding: 0;
-      background: #ffffff;
-    }
-    .report-section.page-break {
-      page-break-before: always;
-      break-before: page;
-    }
-    .agency-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      margin-bottom: 8px;
-      font-size: 9.5pt;
-    }
-    .agency-left {
-      text-align: left;
-    }
-    .agency-right {
-      text-align: center;
-    }
-    .org-name, .dept-name, .nation, .motto {
-      font-weight: bold;
-    }
-    .motto {
-      text-decoration: underline;
-    }
-    .report-title {
-      text-align: center;
-      font-size: 11.5pt;
-      font-weight: bold;
-      margin: 8px 0 2px;
-      text-transform: uppercase;
-    }
-    .report-date {
-      text-align: center;
-      font-style: italic;
-      font-size: 9pt;
-      margin-bottom: 8px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 8pt;
-      table-layout: auto;
-    }
-    table.dense-table {
-      font-size: 6.8pt;
-    }
-    thead {
-      display: table-header-group;
-    }
-    tr {
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-    th, td {
-      border: 0.5pt solid #475569;
-      padding: 2.5px 3.5px;
-      vertical-align: middle;
-    }
-    th {
-      background-color: #e8f1fa !important;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-      text-align: center;
-      font-weight: bold;
-    }
-    tr.col-code th {
-      background-color: #f1f5f9 !important;
-      font-size: 7pt;
-    }
-    tr.total-row td {
-      background-color: #f1f5f9 !important;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-      font-weight: bold;
-    }
-    .c { text-align: center; }
-    .l { text-align: left; }
-    .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .b { font-weight: bold; }
-    .mono { font-family: "Courier New", monospace; }
-    .signature-block {
-      display: flex;
-      justify-content: space-around;
-      margin-top: 14px;
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-    .sig-col {
-      text-align: center;
-      width: 40%;
-    }
-    .sig-title {
-      font-weight: bold;
-      font-size: 9pt;
-    }
-    .sig-note {
-      font-style: italic;
-      font-size: 8.5pt;
-      margin-top: 2px;
-    }
-  </style>
-</head>
-<body>
-${bodyHtml}
-</body>
-</html>`;
-}
-
-export function exportReportPdf(
-  target: ReportExportTarget,
-  bundle: FiveReportsBundle,
-  ky: KyBaoCao,
-  settings: SystemSettings
-): void {
-  const html = buildReportPrintHtml(target, bundle, ky, settings);
-  const fileNameHint =
-    target === 'all'
-      ? `Tong_hop_6_bao_cao_HSSV_${ky.maKy}`
-      : `Bao_cao_${target}_HSSV_${ky.maKy}`;
-
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.style.visibility = 'hidden';
-
-  const prevTitle = document.title;
-  const cleanup = () => {
-    document.title = prevTitle;
-    if (iframe.parentNode) {
-      iframe.parentNode.removeChild(iframe);
-    }
+): TDocumentDefinitions {
+  const content: Content[] = [];
+  const pushSection = (builder: (pageBreak: boolean) => Content[]) => {
+    content.push(...builder(content.length > 0));
   };
 
-  iframe.onload = () => {
-    const win = iframe.contentWindow;
-    if (!win) {
-      cleanup();
-      return;
-    }
-    document.title = fileNameHint;
-    const onAfterPrint = () => {
-      win.removeEventListener('afterprint', onAfterPrint);
-      cleanup();
-    };
-    win.addEventListener('afterprint', onAfterPrint);
-    // Fallback cleanup in case afterprint does not fire on some browsers
-    window.setTimeout(cleanup, 60_000);
-    win.focus();
-    win.print();
-  };
-
-  document.body.appendChild(iframe);
-  const doc = iframe.contentDocument;
-  if (!doc) {
-    cleanup();
-    return;
+  if (target === 'all' || target === 'bangtach') {
+    pushSection((pb) => buildBangTachSection(bundle, ky, settings, pb));
   }
-  doc.open();
-  doc.write(html);
-  doc.close();
+  if (target === 'all' || target === 'csskbd') {
+    pushSection((pb) => buildCsskbdSection(bundle, ky, settings, pb));
+  }
+  if (target === 'all' || target === 'thulao') {
+    pushSection((pb) => buildThuLaoSection(bundle, ky, settings, pb));
+  }
+  if (target === 'all' || target === 'd11') {
+    pushSection((pb) => buildD11Section(bundle, ky, settings, pb));
+  }
+  if (target === 'all' || target === 'c12') {
+    pushSection((pb) => buildC12Section(bundle, ky, settings, pb));
+  }
+  if (target === 'all' || target === 'tinhtrang') {
+    pushSection((pb) => buildReviewStatusSection(bundle, ky, settings, pb));
+  }
+
+  return {
+    pageSize: 'A4',
+    pageOrientation: 'landscape',
+    pageMargins: [16, 20, 16, 24],
+    defaultStyle: {
+      font: 'Roboto',
+      fontSize: 8,
+      color: '#0f172a',
+    },
+    styles: {
+      tableHeader: {
+        bold: true,
+        color: '#0f172a',
+      },
+      tableCode: {
+        bold: true,
+        color: '#475569',
+      },
+    },
+    footer: (currentPage: number, pageCount: number) => ({
+      text: `Trang ${currentPage} / ${pageCount}`,
+      alignment: 'right',
+      fontSize: 8,
+      color: '#64748b',
+      margin: [0, 6, 16, 0],
+    }),
+    content,
+  };
+}
+
+function resolveVfs(mod: unknown): Record<string, string> | undefined {
+  if (!mod || typeof mod !== 'object') return undefined;
+  const m = mod as Record<string, unknown>;
+  const candidates: unknown[] = [
+    (m.pdfMake as Record<string, unknown> | undefined)?.vfs,
+    ((m.default as Record<string, unknown> | undefined)?.pdfMake as Record<string, unknown> | undefined)?.vfs,
+    m.default,
+    m,
+  ];
+  for (const c of candidates) {
+    if (c && typeof c === 'object' && 'Roboto-Regular.ttf' in (c as Record<string, unknown>)) {
+      return c as Record<string, string>;
+    }
+  }
+  return undefined;
+}
+
+export async function createPdfMakeInstance() {
+  const [pdfMakeMod, vfsFontsMod] = await Promise.all([
+    import('pdfmake/build/pdfmake'),
+    import('pdfmake/build/vfs_fonts'),
+  ]);
+  const pdfMake = ((pdfMakeMod as { default?: unknown }).default ?? pdfMakeMod) as {
+    vfs?: Record<string, string>;
+    addVirtualFileSystem?: (vfs: Record<string, string>) => void;
+    createPdf: (docDefinition: TDocumentDefinitions) => {
+      download: (fileName: string) => void;
+      getBuffer: (cb: (buffer: Uint8Array) => void) => void;
+    };
+  };
+  const vfs = resolveVfs(vfsFontsMod);
+  if (vfs) {
+    if (typeof pdfMake.addVirtualFileSystem === 'function') {
+      pdfMake.addVirtualFileSystem(vfs);
+    } else {
+      pdfMake.vfs = vfs;
+    }
+  }
+  return pdfMake;
+}
+
+export async function exportReportPdf(
+  target: ReportExportTarget,
+  bundle: FiveReportsBundle,
+  ky: KyBaoCao,
+  settings: SystemSettings
+): Promise<void> {
+  const pdfMake = await createPdfMakeInstance();
+  const docDef = buildReportPdfDocDefinition(target, bundle, ky, settings);
+  const fileName =
+    target === 'all'
+      ? `Tong_hop_6_bao_cao_HSSV_${ky.maKy}.pdf`
+      : `Bao_cao_${target}_HSSV_${ky.maKy}.pdf`;
+  pdfMake.createPdf(docDef).download(fileName);
 }

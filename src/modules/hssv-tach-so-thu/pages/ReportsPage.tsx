@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, FileDown } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
 import { buildFiveReports } from '../engine/reports';
 import { exportReportExcel } from '../io/report-exporters';
@@ -27,6 +27,7 @@ export function ReportsPage() {
   );
   const [filterCq, setFilterCq] = useState('ALL');
   const [c12Month, setC12Month] = useState(12);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const donViMap = useMemo(
     () => new Map(state.donVis.map((d) => [d.maDonVi, d])),
@@ -119,20 +120,38 @@ export function ReportsPage() {
 
           <button
             type="button"
-            onClick={() => exportReportPdf(tab, bundle, activeKy, state.settings)}
-            title="Mở hộp thoại in / lưu thành file PDF (chọn Lưu dưới dạng PDF)"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-700 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+            disabled={pdfBusy}
+            onClick={async () => {
+              setPdfBusy(true);
+              try {
+                await exportReportPdf(tab, bundle, activeKy, state.settings);
+              } finally {
+                setPdfBusy(false);
+              }
+            }}
+            title="Tải trực tiếp file PDF cho tab báo cáo hiện tại"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-700 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-60"
           >
-            <Printer className="h-3.5 w-3.5" /> Xuất tab hiện tại (.pdf)
+            <FileDown className="h-3.5 w-3.5" />{' '}
+            {pdfBusy ? 'Đang tạo PDF...' : 'Xuất tab hiện tại (.pdf)'}
           </button>
 
           <button
             type="button"
-            onClick={() => exportReportPdf('all', bundle, activeKy, state.settings)}
-            title="Mở hộp thoại in / lưu thành file PDF gộp cả 6 báo cáo"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+            disabled={pdfBusy}
+            onClick={async () => {
+              setPdfBusy(true);
+              try {
+                await exportReportPdf('all', bundle, activeKy, state.settings);
+              } finally {
+                setPdfBusy(false);
+              }
+            }}
+            title="Tải trực tiếp file PDF gộp cả 6 báo cáo"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
           >
-            <Printer className="h-3.5 w-3.5" /> Xuất gộp cả 6 báo cáo (.pdf)
+            <FileDown className="h-3.5 w-3.5" />{' '}
+            {pdfBusy ? 'Đang tạo PDF...' : 'Xuất gộp cả 6 báo cáo (.pdf)'}
           </button>
         </div>
       </div>
