@@ -133,8 +133,8 @@ export function ReportsPage() {
 
       {/* BẢNG 1: Đúng chuẩn 1. Mau Bang tach.xlsx (17 cột A..Q) */}
       {tab === 'bangtach' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-xs">
+        <div className="max-h-[calc(100vh-225px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="sticky-report-table grid-bordered w-full text-xs">
             <thead>
               <tr className="bg-sky-50 text-center font-bold text-slate-800">
                 <th rowSpan={2} className="border border-slate-300 p-2">STT</th>
@@ -216,8 +216,8 @@ export function ReportsPage() {
 
       {/* BẢNG 2: Đúng chuẩn 2. Mau CSSKBD.xlsx (21 cột A..U) */}
       {tab === 'csskbd' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-xs">
+        <div className="max-h-[calc(100vh-225px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="sticky-report-table grid-bordered w-full text-xs">
             <thead>
               <tr className="bg-teal-50 text-center font-bold text-slate-800">
                 <th rowSpan={3} className="border border-slate-300 p-2">STT</th>
@@ -329,8 +329,8 @@ export function ReportsPage() {
 
       {/* BẢNG 3: Đúng chuẩn 3. Mau Thu lao.xlsx (16 cột A..P) */}
       {tab === 'thulao' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-xs">
+        <div className="max-h-[calc(100vh-225px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="sticky-report-table grid-bordered w-full text-xs">
             <thead>
               <tr className="bg-indigo-50 text-center font-bold text-slate-800">
                 <th rowSpan={2} className="border border-slate-300 p-2">STT</th>
@@ -409,8 +409,8 @@ export function ReportsPage() {
 
       {/* BẢNG 4: D11a-TS Việt hóa 100%, không viết tắt TL */}
       {tab === 'd11' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full border-collapse text-left text-xs">
+        <div className="max-h-[calc(100vh-225px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="sticky-report-table w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
                 <th className="p-2.5">Mã đơn vị</th>
@@ -474,8 +474,8 @@ export function ReportsPage() {
               (Các đơn vị chưa import số liệu C12-TS tháng {c12Month} sẽ hiển thị trạng thái “Chưa import C12-TS”)
             </span>
           </div>
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="max-h-[calc(100vh-265px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+            <table className="sticky-report-table w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
                   <th className="p-2.5">STT</th>

@@ -138,8 +138,8 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
       </div>
 
       {/* Bảng đơn vị */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-        <table className="w-full border-collapse text-left text-xs">
+      <div className="max-h-[calc(100vh-235px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <table className="sticky-report-table w-full text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <th className="p-3">Mã ĐV cũ</th>

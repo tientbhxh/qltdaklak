@@ -188,7 +188,7 @@ export function DashboardPage({ onOpenUnit }: DashboardPageProps) {
             Tiến độ rà soát theo Chuyên quản ({cqMap.size})
           </h3>
           <div className="max-h-72 overflow-y-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="sticky-report-table w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="p-2">Chuyên quản</th>
