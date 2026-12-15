@@ -664,7 +664,7 @@ export function UnitImportTab({
               {liveMaDonViMoi ? ` / ${liveMaDonViMoi}` : ''} ({liveTenDonVi})
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Tách riêng 2 phân hệ: Import Chứng từ UNC và Rà soát dữ liệu Phát sinh (D03a-TS). Dữ liệu gốc hàng ngàn dòng được lưu tạm trên trình duyệt (IndexedDB, 0 MB Cloud).
+              Tách riêng 2 phân hệ: Import Chứng từ UNC và Rà soát dữ liệu Phát sinh (D03a-TS). 3 file Excel gốc lưu tạm trên trình duyệt (IndexedDB); dữ liệu sau khi bấm &quot;Thêm vào Bảng đối chiếu&quot; sẽ tự động đồng bộ lên Cloud cho các máy khác cùng xem.
             </p>
           </div>
           {!editable && (

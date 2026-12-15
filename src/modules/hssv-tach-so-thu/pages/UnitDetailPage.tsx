@@ -479,6 +479,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     updateD11Annotation,
     toggleD11ChiTheoD11,
     transitionUnitStatus,
+    refreshUnitFromCloud,
   } = useAppStore();
 
   const { askConfirm } = useConfirm();
@@ -560,7 +561,8 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
     setUncPickerDotId(null);
     setSplitPsState(null);
     setCollapsedDotIds({});
-  }, [maDonVi, activeKy.id]);
+    void refreshUnitFromCloud(maDonVi, activeKy.id);
+  }, [maDonVi, activeKy.id, refreshUnitFromCloud]);
 
   const c12Live = useMemo(() => {
     if (!unit || !summary) return null;

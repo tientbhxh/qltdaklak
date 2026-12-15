@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { KyBaoCao, UserProfile, UserRole } from '@core/types';
+import type { CloudUnitMeta } from '@core/db/sync-helpers';
 import type { DonViKyInput } from '@modules/hssv-tach-so-thu/types';
 import type { PersistedAppState } from '@modules/hssv-tach-so-thu/store/seed-data';
 
@@ -32,6 +33,8 @@ export interface CloudUnitDocRow {
   kyId: string;
   maDonVi: string;
   payload: DonViKyInput;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
 }
 
 export interface CloudSnapshot {
@@ -251,7 +254,7 @@ export async function loadCloudUnitDocsForKys(
   while (true) {
     const { data: rows, error: docErr } = await supabase
       .from('app_cloud_unit_docs')
-      .select('ky_id, ma_don_vi, payload')
+      .select('ky_id, ma_don_vi, payload, updated_at, updated_by')
       .in('ky_id', [...kyIds])
       .order('ky_id', { ascending: true })
       .order('ma_don_vi', { ascending: true })
@@ -267,11 +270,15 @@ export async function loadCloudUnitDocsForKys(
       ky_id: string;
       ma_don_vi: string;
       payload: DonViKyInput;
+      updated_at?: string | null;
+      updated_by?: string | null;
     }>) {
       unitDocs.push({
         kyId: r.ky_id,
         maDonVi: r.ma_don_vi,
         payload: r.payload,
+        updatedAt: r.updated_at ?? null,
+        updatedBy: r.updated_by ?? null,
       });
     }
 
@@ -341,14 +348,96 @@ export async function saveCloudConfig(
   }
 }
 
+export async function loadSingleCloudUnitDoc(
+  kyId: string,
+  maDonVi: string
+): Promise<CloudUnitDocRow | null> {
+  if (!supabase) return null;
+
+  const { data, error } = await supabase
+    .from('app_cloud_unit_docs')
+    .select('ky_id, ma_don_vi, payload, updated_at, updated_by')
+    .eq('ky_id', kyId)
+    .eq('ma_don_vi', maDonVi)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Không tải được dữ liệu đơn vị từ Cloud: ${error.message}`);
+  }
+  if (!data) return null;
+
+  const r = data as {
+    ky_id: string;
+    ma_don_vi: string;
+    payload: DonViKyInput;
+    updated_at?: string | null;
+    updated_by?: string | null;
+  };
+  return {
+    kyId: r.ky_id,
+    maDonVi: r.ma_don_vi,
+    payload: r.payload,
+    updatedAt: r.updated_at ?? null,
+    updatedBy: r.updated_by ?? null,
+  };
+}
+
+export async function fetchCloudUnitUpdatedAt(
+  units: ReadonlyArray<{ kyId: string; maDonVi: string }>
+): Promise<CloudUnitMeta[]> {
+  if (!supabase || units.length === 0) return [];
+
+  const byKy = new Map<string, Set<string>>();
+  for (const u of units) {
+    let set = byKy.get(u.kyId);
+    if (!set) {
+      set = new Set();
+      byKy.set(u.kyId, set);
+    }
+    set.add(u.maDonVi);
+  }
+
+  const metas: CloudUnitMeta[] = [];
+  for (const [kyId, maSet] of byKy.entries()) {
+    const maList = Array.from(maSet);
+    const CHUNK = 100;
+    for (let i = 0; i < maList.length; i += CHUNK) {
+      const slice = maList.slice(i, i + CHUNK);
+      const { data, error } = await supabase
+        .from('app_cloud_unit_docs')
+        .select('ky_id, ma_don_vi, updated_at, updated_by')
+        .eq('ky_id', kyId)
+        .in('ma_don_vi', slice);
+
+      if (error) {
+        throw new Error(`Không kiểm tra được phiên bản dữ liệu trên Cloud: ${error.message}`);
+      }
+      for (const r of (data ?? []) as Array<{
+        ky_id: string;
+        ma_don_vi: string;
+        updated_at?: string | null;
+        updated_by?: string | null;
+      }>) {
+        metas.push({
+          kyId: r.ky_id,
+          maDonVi: r.ma_don_vi,
+          updatedAt: r.updated_at ?? null,
+          updatedBy: r.updated_by ?? null,
+        });
+      }
+    }
+  }
+  return metas;
+}
+
 export async function upsertCloudUnitDocs(
   docs: ReadonlyArray<CloudUnitDocRow>,
   updatedBy?: string | null
-): Promise<void> {
-  if (!supabase || docs.length === 0) return;
+): Promise<string> {
+  const now = new Date().toISOString();
+  if (!supabase || docs.length === 0) return now;
 
   const CHUNK_SIZE = 50;
-  const now = new Date().toISOString();
 
   for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
     const chunk = docs.slice(i, i + CHUNK_SIZE).map((d) => ({
@@ -367,6 +456,7 @@ export async function upsertCloudUnitDocs(
       throw new Error(`Không lưu được số liệu đơn vị lên Cloud: ${error.message}`);
     }
   }
+  return now;
 }
 
 export async function deleteCloudUnitDocs(

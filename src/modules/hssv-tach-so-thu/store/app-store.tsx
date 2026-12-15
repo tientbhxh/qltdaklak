@@ -6,19 +6,34 @@ import {
   collectRequiredKyIds,
   deleteCloudUnitDocs,
   extractCloudConfig,
+  fetchCloudUnitUpdatedAt,
   getCurrentAuthSession,
   hasActiveSupabaseSession,
   isAuthSessionError,
   isSupabaseConfigured,
   loadCloudState,
   loadCloudUnitDocsForKys,
+  loadSingleCloudUnitDoc,
   saveCloudConfig,
   signInWithUsername,
   signOutSupabase,
   supabase,
   upsertCloudUnitDocs,
   type CloudSnapshot,
+  type CloudUnitDocRow,
 } from '@core/db/supabase-client';
+import {
+  EMPTY_PENDING_SYNC_QUEUE,
+  countPendingSyncItems,
+  detectUnitSyncConflicts,
+  getNextRetryDelayMs,
+  makeUnitSyncKey,
+  mergePendingUnitsIntoCloudState,
+  normalizePendingSyncQueue,
+  parseUnitSyncKey,
+  type PendingSyncQueue,
+  type UnitSyncConflictItem,
+} from '@core/db/sync-helpers';
 import type {
   DonVi,
   KyBaoCao,
@@ -65,7 +80,9 @@ import {
 } from './seed-data';
 
 const IDB_KEY = 'qltdaklak_app_state_v2';
+const PENDING_SYNC_KEY = 'qltdaklak_pending_sync_v1';
 const SESSION_USER_KEY = 'qltdaklak_session_user_id';
+const SILENT_REFRESH_MIN_INTERVAL_MS = 30_000;
 
 export type CloudSyncStatus = 'local' | 'syncing' | 'synced' | 'error';
 
@@ -136,8 +153,13 @@ interface AppStoreContextValue {
   cloudStatus: CloudSyncStatus;
   cloudError: string | null;
   sessionExpired: boolean;
+  pendingSyncCount: number;
+  lastSyncedAt: string | null;
+  syncConflict: UnitSyncConflictItem[] | null;
   syncFromCloud: () => Promise<void>;
   reauthenticateAndSync: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  resolveSyncConflict: (strategy: 'use_cloud' | 'force_local') => Promise<void>;
+  refreshUnitFromCloud: (maDonVi: string, kyId?: string) => Promise<void>;
   state: PersistedAppState;
   currentUser: UserProfile | null;
   activeKy: KyBaoCao;
@@ -326,11 +348,32 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [sessionExpired, setSessionExpired] = useState(false);
   const sessionExpiredRef = useRef(false);
   sessionExpiredRef.current = sessionExpired;
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncConflict, setSyncConflict] = useState<UnitSyncConflictItem[] | null>(null);
+  const syncConflictRef = useRef<UnitSyncConflictItem[] | null>(null);
+  syncConflictRef.current = syncConflict;
+  const cloudStatusRef = useRef<CloudSyncStatus>(cloudStatus);
+  cloudStatusRef.current = cloudStatus;
+
   const intentionalLogoutRef = useRef(false);
   const cloudReadyRef = useRef(false);
   const loadedKyIdsRef = useRef<Set<string>>(new Set());
   const lastConfigSnapRef = useRef<string>('');
   const lastUnitsSnapRef = useRef<Map<string, string>>(new Map());
+  const unitUpdatedAtMapRef = useRef<Map<string, string | null>>(new Map());
+  const pendingQueueRef = useRef<PendingSyncQueue>({
+    configDirty: false,
+    dirtyUnits: {},
+    deletedUnits: [],
+  });
+  const lastSyncCompletedAtRef = useRef<number>(0);
+  const retryAttemptRef = useRef<number>(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const syncInFlightRef = useRef<Promise<boolean> | null>(null);
+  const flushPendingSyncRef = useRef<(options?: { forceOverwrite?: boolean }) => Promise<boolean>>(
+    async () => false
+  );
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -348,20 +391,281 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   currentUsernameRef.current =
     state.accounts.find((a) => a.profile.id === currentUserId)?.profile.username ?? null;
 
-  const recordCloudSnapshot = useCallback((s: PersistedAppState) => {
-    lastConfigSnapRef.current = serializeConfigForDiff(s);
-    lastUnitsSnapRef.current = buildUnitSnapshotMap(s.donViKys);
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
   }, []);
+
+  const persistPendingQueue = useCallback((nextQueue: PendingSyncQueue) => {
+    pendingQueueRef.current = nextQueue;
+    setPendingSyncCount(countPendingSyncItems(nextQueue));
+    void idbSet(PENDING_SYNC_KEY, nextQueue);
+  }, []);
+
+  const recordCloudSnapshot = useCallback(
+    (s: PersistedAppState, cloudDocs?: ReadonlyArray<CloudUnitDocRow>) => {
+      lastConfigSnapRef.current = serializeConfigForDiff(s);
+      lastUnitsSnapRef.current = buildUnitSnapshotMap(s.donViKys);
+      if (cloudDocs) {
+        const dirty = pendingQueueRef.current.dirtyUnits;
+        for (const d of cloudDocs) {
+          const key = makeUnitSyncKey(d.kyId, d.maDonVi);
+          if (!dirty[key]) {
+            unitUpdatedAtMapRef.current.set(key, d.updatedAt ?? null);
+          }
+        }
+      }
+    },
+    []
+  );
+
+  const flushPendingSync = useCallback(
+    async (options?: { forceOverwrite?: boolean }): Promise<boolean> => {
+      if (!isSupabaseConfigured || !cloudReadyRef.current || !currentUserIdRef.current) {
+        return true;
+      }
+      if (syncInFlightRef.current) {
+        const prevOk = await syncInFlightRef.current;
+        if (!options?.forceOverwrite || syncConflictRef.current) {
+          return prevOk;
+        }
+      }
+
+      const task = (async (): Promise<boolean> => {
+        const curState = stateRef.current;
+        const actorId = currentUserIdRef.current;
+        const actorProfile = curState.accounts.find((a) => a.profile.id === actorId)?.profile;
+        if (!actorProfile || actorProfile.role === 'leader') {
+          if (countPendingSyncItems(pendingQueueRef.current) > 0) {
+            persistPendingQueue({ ...EMPTY_PENDING_SYNC_QUEUE, dirtyUnits: {}, deletedUnits: [] });
+          }
+          return true;
+        }
+
+        const isAdminActor = actorProfile.role === 'admin';
+        const assignedUnits =
+          actorProfile.role === 'specialist'
+            ? new Set(
+                curState.phanCongs
+                  .filter((p) => p.chuyenQuanId === actorProfile.id)
+                  .map((p) => p.maDonVi)
+              )
+            : null;
+
+        const nextCfg = serializeConfigForDiff(curState);
+        const nextUnits = buildUnitSnapshotMap(curState.donViKys);
+        const q = pendingQueueRef.current;
+
+        const cfgChanged = isAdminActor && (q.configDirty || nextCfg !== lastConfigSnapRef.current);
+
+        const changedDocsMap = new Map<string, CloudUnitDocRow>();
+        for (const d of curState.donViKys) {
+          if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
+          const key = makeUnitSyncKey(d.ky.id, d.maDonVi);
+          if (Boolean(q.dirtyUnits[key]) || nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
+            changedDocsMap.set(key, { kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
+          }
+        }
+        const changedDocs = Array.from(changedDocsMap.values());
+
+        const deletedKeyStrings = new Set<string>();
+        if (isAdminActor) {
+          for (const key of q.deletedUnits) {
+            const parsed = parseUnitSyncKey(key);
+            if (parsed && !nextUnits.has(key) && loadedKyIdsRef.current.has(parsed.kyId)) {
+              deletedKeyStrings.add(key);
+            }
+          }
+          for (const prevKey of lastUnitsSnapRef.current.keys()) {
+            if (!nextUnits.has(prevKey)) {
+              const parsed = parseUnitSyncKey(prevKey);
+              if (parsed && loadedKyIdsRef.current.has(parsed.kyId)) {
+                deletedKeyStrings.add(prevKey);
+              }
+            }
+          }
+        }
+        const deletedKeys = Array.from(deletedKeyStrings)
+          .map((k) => parseUnitSyncKey(k))
+          .filter((x): x is { kyId: string; maDonVi: string } => x !== null);
+
+        if (!cfgChanged && changedDocs.length === 0 && deletedKeys.length === 0) {
+          clearRetryTimer();
+          retryAttemptRef.current = 0;
+          if (countPendingSyncItems(pendingQueueRef.current) > 0) {
+            persistPendingQueue({ ...EMPTY_PENDING_SYNC_QUEUE, dirtyUnits: {}, deletedUnits: [] });
+          }
+          setCloudStatus('synced');
+          setCloudError(null);
+          return true;
+        }
+
+        const hasSession = await hasActiveSupabaseSession();
+        if (!hasSession) {
+          clearRetryTimer();
+          setSessionExpired(true);
+          setCloudStatus('error');
+          setCloudError(
+            'Phiên đăng nhập Supabase đã hết hạn. Dữ liệu vừa nhập vẫn đang giữ trên máy — hãy đăng nhập lại để đẩy lên Cloud.'
+          );
+          return false;
+        }
+
+        setCloudStatus('syncing');
+        try {
+          // 1. Check for 2-machine conflicts before overwriting Cloud
+          if (!options?.forceOverwrite && changedDocs.length > 0) {
+            const cloudMetas = await fetchCloudUnitUpdatedAt(
+              changedDocs.map((d) => ({ kyId: d.kyId, maDonVi: d.maDonVi }))
+            );
+            const conflicts = detectUnitSyncConflicts(
+              changedDocs.map((d) => makeUnitSyncKey(d.kyId, d.maDonVi)),
+              (key) =>
+                pendingQueueRef.current.dirtyUnits[key]?.baseUpdatedAt ??
+                unitUpdatedAtMapRef.current.get(key) ??
+                null,
+              cloudMetas,
+              (kyId, maDonVi) =>
+                stateRef.current.donViKys.find((u) => u.ky.id === kyId && u.maDonVi === maDonVi)
+                  ?.tenDonVi ?? maDonVi
+            );
+            if (conflicts.length > 0) {
+              clearRetryTimer();
+              setSyncConflict(conflicts);
+              setCloudStatus('error');
+              setCloudError(
+                `Phát hiện ${conflicts.length} đơn vị đã được cập nhật từ máy khác. Vui lòng chọn bản giữ lại.`
+              );
+              return false;
+            }
+          }
+
+          // Snapshot payloads before async upload so edits made mid-flight are preserved as dirty
+          const snapBeforePush = new Map<string, string>();
+          for (const d of changedDocs) {
+            snapBeforePush.set(makeUnitSyncKey(d.kyId, d.maDonVi), JSON.stringify(d.payload));
+          }
+
+          const actor = actorProfile.username;
+          if (cfgChanged) {
+            await saveCloudConfig(extractCloudConfig(curState), actor);
+            lastConfigSnapRef.current = nextCfg;
+          }
+
+          let pushedAt: string | null = null;
+          if (changedDocs.length > 0) {
+            pushedAt = await upsertCloudUnitDocs(changedDocs, actor);
+          }
+
+          if (deletedKeys.length > 0) {
+            await deleteCloudUnitDocs(deletedKeys);
+            for (const k of deletedKeys) {
+              const key = makeUnitSyncKey(k.kyId, k.maDonVi);
+              lastUnitsSnapRef.current.delete(key);
+              unitUpdatedAtMapRef.current.delete(key);
+            }
+          }
+
+          // Reconcile pending queue against latest stateRef (in case user typed during upload)
+          const latestUnitsMap = buildUnitSnapshotMap(stateRef.current.donViKys);
+          const nextQueue: PendingSyncQueue = {
+            configDirty:
+              isAdminActor && serializeConfigForDiff(stateRef.current) !== lastConfigSnapRef.current,
+            dirtyUnits: { ...pendingQueueRef.current.dirtyUnits },
+            deletedUnits: pendingQueueRef.current.deletedUnits.filter(
+              (k) => !deletedKeyStrings.has(k)
+            ),
+          };
+
+          for (const [key, uploadedSnap] of snapBeforePush.entries()) {
+            lastUnitsSnapRef.current.set(key, uploadedSnap);
+            if (pushedAt) {
+              unitUpdatedAtMapRef.current.set(key, pushedAt);
+            }
+            if (latestUnitsMap.get(key) === uploadedSnap) {
+              delete nextQueue.dirtyUnits[key];
+            } else if (nextQueue.dirtyUnits[key] && pushedAt) {
+              nextQueue.dirtyUnits[key] = {
+                dirtySince: nextQueue.dirtyUnits[key]!.dirtySince,
+                baseUpdatedAt: pushedAt,
+              };
+            }
+          }
+
+          persistPendingQueue(nextQueue);
+          clearRetryTimer();
+          retryAttemptRef.current = 0;
+          const nowIso = new Date().toISOString();
+          setLastSyncedAt(nowIso);
+          lastSyncCompletedAtRef.current = Date.now();
+          setSyncConflict(null);
+          setCloudStatus('synced');
+          setCloudError(null);
+          return true;
+        } catch (err) {
+          const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
+          if (authLost) {
+            clearRetryTimer();
+            setSessionExpired(true);
+            setCloudError(
+              'Phiên đăng nhập đã hết hạn hoặc không còn quyền ghi Cloud (JWT/RLS). Dữ liệu vẫn được giữ trên máy — vui lòng đăng nhập lại để tiếp tục đồng bộ.'
+            );
+          } else {
+            const delayMs = getNextRetryDelayMs(retryAttemptRef.current);
+            retryAttemptRef.current += 1;
+            clearRetryTimer();
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (
+                cloudReadyRef.current &&
+                !sessionExpiredRef.current &&
+                !syncConflictRef.current
+              ) {
+                void flushPendingSyncRef.current();
+              }
+            }, delayMs);
+            setCloudError(
+              err instanceof Error
+                ? `${err.message} (Tự động thử lại sau ${Math.round(delayMs / 1000)}s)`
+                : 'Lỗi đồng bộ Supabase'
+            );
+          }
+          setCloudStatus('error');
+          return false;
+        }
+      })();
+
+      syncInFlightRef.current = task;
+      try {
+        return await task;
+      } finally {
+        if (syncInFlightRef.current === task) {
+          syncInFlightRef.current = null;
+        }
+      }
+    },
+    [clearRetryTimer, persistPendingQueue]
+  );
+
+  flushPendingSyncRef.current = flushPendingSync;
 
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const saved = await idbGet<PersistedAppState>(IDB_KEY);
+      const [saved, savedQueueRaw] = await Promise.all([
+        idbGet<PersistedAppState>(IDB_KEY),
+        idbGet<PendingSyncQueue>(PENDING_SYNC_KEY),
+      ]);
       if (!mounted) return;
       const localState =
         saved && saved.version === 1 && saved.kyBaoCaos?.length > 0
           ? normalizeLoadedState(saved)
           : createInitialSeedState();
+      const savedQueue = normalizePendingSyncQueue(savedQueueRaw);
+      pendingQueueRef.current = savedQueue;
+      setPendingSyncCount(countPendingSyncItems(savedQueue));
 
       if (!isSupabaseConfigured) {
         setState(localState);
@@ -387,16 +691,42 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const fromCloud = hydrateStateFromCloud(cloud, localState.activeKyId);
         if (fromCloud) {
           loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
-          recordCloudSnapshot(fromCloud);
+          recordCloudSnapshot(fromCloud, cloud.unitDocs);
+
+          const hasPending = countPendingSyncItems(savedQueue) > 0;
+          const mergedUnits = hasPending
+            ? mergePendingUnitsIntoCloudState(fromCloud.donViKys, localState.donViKys, savedQueue)
+            : fromCloud.donViKys;
+          const nextState: PersistedAppState =
+            hasPending && savedQueue.configDirty
+              ? {
+                  ...localState,
+                  accounts: fromCloud.accounts,
+                  donViKys: mergedUnits,
+                }
+              : {
+                  ...fromCloud,
+                  donViKys: mergedUnits,
+                };
+
           cloudReadyRef.current = true;
           setSessionExpired(false);
-          setState(fromCloud);
+          setState(nextState);
           setCurrentUserId(session.userId);
-          void idbSet(IDB_KEY, fromCloud);
-          setCloudStatus('synced');
+          void idbSet(IDB_KEY, nextState);
+          setLastSyncedAt(new Date().toISOString());
+          lastSyncCompletedAtRef.current = Date.now();
+          setCloudStatus(hasPending ? 'syncing' : 'synced');
           setCloudError(null);
+
+          if (hasPending) {
+            window.setTimeout(() => {
+              if (mounted) void flushPendingSyncRef.current();
+            }, 150);
+          }
         } else {
           cloudReadyRef.current = false;
+          setState(localState);
           setCurrentUserId(null);
           setCloudStatus('error');
           setCloudError('Chưa có cấu hình dữ liệu trên Cloud.');
@@ -404,6 +734,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         if (!mounted) return;
         cloudReadyRef.current = false;
+        setState(localState);
         setCloudStatus('error');
         setCloudError(err instanceof Error ? err.message : 'Lỗi kết nối Supabase');
       } finally {
@@ -413,14 +744,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       mounted = false;
+      clearRetryTimer();
     };
-  }, [recordCloudSnapshot]);
+  }, [clearRetryTimer, recordCloudSnapshot]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (intentionalLogoutRef.current) return;
       if ((event === 'SIGNED_OUT' || !session) && currentUserIdRef.current && cloudReadyRef.current) {
+        clearRetryTimer();
         setSessionExpired(true);
         setCloudStatus('error');
         setCloudError(
@@ -431,120 +764,132 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     return () => {
       sub.subscription.unsubscribe();
     };
-  }, []);
+  }, [clearRetryTimer]);
 
+  // Persist local state + pending sync queue immediately on edits, then debounce Cloud push
   useEffect(() => {
     if (!ready) return;
     if (isSupabaseConfigured && !currentUserId) return;
     void idbSet(IDB_KEY, state);
 
-    if (!isSupabaseConfigured || !cloudReadyRef.current || sessionExpired) return;
+    if (!isSupabaseConfigured || !cloudReadyRef.current) return;
 
-    const timer = window.setTimeout(async () => {
-      const actorProfile = state.accounts.find((a) => a.profile.id === currentUserId)?.profile;
-      if (!actorProfile || actorProfile.role === 'leader') return;
+    const actorProfile = state.accounts.find((a) => a.profile.id === currentUserId)?.profile;
+    if (!actorProfile || actorProfile.role === 'leader') return;
 
-      const isAdminActor = actorProfile.role === 'admin';
-      const assignedUnits =
-        actorProfile.role === 'specialist'
-          ? new Set(
-              state.phanCongs
-                .filter((p) => p.chuyenQuanId === actorProfile.id)
-                .map((p) => p.maDonVi)
-            )
-          : null;
+    const isAdminActor = actorProfile.role === 'admin';
+    const assignedUnits =
+      actorProfile.role === 'specialist'
+        ? new Set(
+            state.phanCongs
+              .filter((p) => p.chuyenQuanId === actorProfile.id)
+              .map((p) => p.maDonVi)
+          )
+        : null;
 
-      const nextCfg = serializeConfigForDiff(state);
-      const nextUnits = buildUnitSnapshotMap(state.donViKys);
-      const cfgChanged = isAdminActor && nextCfg !== lastConfigSnapRef.current;
+    const nextCfg = serializeConfigForDiff(state);
+    const nextUnits = buildUnitSnapshotMap(state.donViKys);
+    const cfgChanged = isAdminActor && nextCfg !== lastConfigSnapRef.current;
 
-      const changedDocs: Array<{ kyId: string; maDonVi: string; payload: DonViKyInput }> = [];
-      for (const d of state.donViKys) {
-        if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
-        const key = `${d.ky.id}::${d.maDonVi}`;
-        if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
-          changedDocs.push({ kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
+    const prevQ = pendingQueueRef.current;
+    const nextDirtyUnits = { ...prevQ.dirtyUnits };
+    const deletedSet = new Set(prevQ.deletedUnits);
+    const nowIso = new Date().toISOString();
+    let queueMutated = cfgChanged !== prevQ.configDirty;
+
+    for (const d of state.donViKys) {
+      if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
+      const key = makeUnitSyncKey(d.ky.id, d.maDonVi);
+      if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
+        if (!nextDirtyUnits[key]) {
+          nextDirtyUnits[key] = {
+            dirtySince: nowIso,
+            baseUpdatedAt: unitUpdatedAtMapRef.current.get(key) ?? null,
+          };
+          queueMutated = true;
+        }
+        if (deletedSet.delete(key)) {
+          queueMutated = true;
         }
       }
+    }
 
-      const deletedKeys: Array<{ kyId: string; maDonVi: string }> = [];
-      if (isAdminActor) {
-        for (const prevKey of lastUnitsSnapRef.current.keys()) {
-          if (!nextUnits.has(prevKey)) {
-            const idx = prevKey.indexOf('::');
-            if (idx > 0) {
-              const kyId = prevKey.slice(0, idx);
-              if (loadedKyIdsRef.current.has(kyId)) {
-                deletedKeys.push({
-                  kyId,
-                  maDonVi: prevKey.slice(idx + 2),
-                });
-              }
+    if (isAdminActor) {
+      for (const prevKey of lastUnitsSnapRef.current.keys()) {
+        if (!nextUnits.has(prevKey)) {
+          const parsed = parseUnitSyncKey(prevKey);
+          if (parsed && loadedKyIdsRef.current.has(parsed.kyId)) {
+            if (nextDirtyUnits[prevKey]) {
+              delete nextDirtyUnits[prevKey];
+              queueMutated = true;
+            }
+            if (!deletedSet.has(prevKey)) {
+              deletedSet.add(prevKey);
+              queueMutated = true;
             }
           }
         }
       }
+    }
 
-      if (!cfgChanged && changedDocs.length === 0 && deletedKeys.length === 0) {
-        return;
-      }
+    const nextQueue: PendingSyncQueue = {
+      configDirty: cfgChanged,
+      dirtyUnits: nextDirtyUnits,
+      deletedUnits: Array.from(deletedSet),
+    };
+    if (queueMutated) {
+      persistPendingQueue(nextQueue);
+    }
 
-      const hasSession = await hasActiveSupabaseSession();
-      if (!hasSession) {
-        setSessionExpired(true);
-        setCloudStatus('error');
-        setCloudError(
-          'Phiên đăng nhập Supabase đã hết hạn. Dữ liệu vừa nhập vẫn đang giữ trên máy — hãy đăng nhập lại để đẩy lên Cloud.'
-        );
-        return;
-      }
+    if (sessionExpired || syncConflict || countPendingSyncItems(nextQueue) === 0) {
+      return;
+    }
 
-      setCloudStatus('syncing');
-      try {
-        const actor = currentUsernameRef.current;
-        if (cfgChanged) {
-          await saveCloudConfig(extractCloudConfig(state), actor);
-          lastConfigSnapRef.current = nextCfg;
-        }
-        if (changedDocs.length > 0) {
-          await upsertCloudUnitDocs(changedDocs, actor);
-          for (const d of changedDocs) {
-            lastUnitsSnapRef.current.set(`${d.kyId}::${d.maDonVi}`, JSON.stringify(d.payload));
-          }
-        }
-        if (deletedKeys.length > 0) {
-          await deleteCloudUnitDocs(deletedKeys);
-          for (const k of deletedKeys) {
-            lastUnitsSnapRef.current.delete(`${k.kyId}::${k.maDonVi}`);
-          }
-        }
-        setCloudStatus('synced');
-        setCloudError(null);
-      } catch (err) {
-        const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
-        if (authLost) {
-          setSessionExpired(true);
-          setCloudError(
-            'Phiên đăng nhập đã hết hạn hoặc không còn quyền ghi Cloud (JWT/RLS). Dữ liệu vẫn được giữ trên máy — vui lòng đăng nhập lại để tiếp tục đồng bộ.'
-          );
-        } else {
-          setCloudError(err instanceof Error ? err.message : 'Lỗi đồng bộ Supabase');
-        }
-        setCloudStatus('error');
-      }
+    const timer = window.setTimeout(() => {
+      void flushPendingSyncRef.current();
     }, 600);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [ready, state, currentUserId, sessionExpired]);
+  }, [ready, state, currentUserId, sessionExpired, syncConflict, persistPendingQueue]);
+
+  // Warn user before closing/refreshing tab while uploading or holding unsynced changes
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (
+        cloudStatusRef.current === 'syncing' ||
+        countPendingSyncItems(pendingQueueRef.current) > 0
+      ) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    const handleOnline = () => {
+      if (
+        cloudReadyRef.current &&
+        !sessionExpiredRef.current &&
+        !syncConflictRef.current &&
+        countPendingSyncItems(pendingQueueRef.current) > 0
+      ) {
+        void flushPendingSyncRef.current();
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
 
   const syncFromCloud = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setCloudStatus('local');
       return;
     }
-    if (!currentUserId) return;
+    if (!currentUserIdRef.current) return;
     if (sessionExpiredRef.current) {
       setCloudStatus('error');
       setCloudError(
@@ -552,6 +897,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       );
       return;
     }
+
+    // 1. Push any local pending edits FIRST so unsynced data is never overwritten
+    if (countPendingSyncItems(pendingQueueRef.current) > 0) {
+      const pushedOk = await flushPendingSyncRef.current();
+      if (!pushedOk) return;
+    }
+
     setCloudStatus('syncing');
     try {
       const hasSession = await hasActiveSupabaseSession();
@@ -567,11 +919,26 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
       if (fromCloud) {
         loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
-        recordCloudSnapshot(fromCloud);
+        recordCloudSnapshot(fromCloud, cloud.unitDocs);
+        const latestQueue = pendingQueueRef.current;
+        const mergedUnits =
+          countPendingSyncItems(latestQueue) > 0
+            ? mergePendingUnitsIntoCloudState(
+                fromCloud.donViKys,
+                stateRef.current.donViKys,
+                latestQueue
+              )
+            : fromCloud.donViKys;
+        const mergedState: PersistedAppState = {
+          ...fromCloud,
+          donViKys: mergedUnits,
+        };
         cloudReadyRef.current = true;
-        setState(fromCloud);
-        void idbSet(IDB_KEY, fromCloud);
+        setState(mergedState);
+        void idbSet(IDB_KEY, mergedState);
       }
+      setLastSyncedAt(new Date().toISOString());
+      lastSyncCompletedAtRef.current = Date.now();
       setCloudStatus('synced');
       setCloudError(null);
     } catch (err) {
@@ -586,7 +953,216 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       }
       setCloudStatus('error');
     }
-  }, [currentUserId, recordCloudSnapshot]);
+  }, [recordCloudSnapshot]);
+
+  // Auto-refresh silently when returning to tab / focusing window (>= 30s since last sync)
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const maybeSilentRefresh = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (
+        !cloudReadyRef.current ||
+        !currentUserIdRef.current ||
+        sessionExpiredRef.current ||
+        syncConflictRef.current ||
+        syncInFlightRef.current
+      ) {
+        return;
+      }
+      if (Date.now() - lastSyncCompletedAtRef.current < SILENT_REFRESH_MIN_INTERVAL_MS) {
+        return;
+      }
+      void (async () => {
+        if (countPendingSyncItems(pendingQueueRef.current) > 0) {
+          const ok = await flushPendingSyncRef.current();
+          if (!ok) return;
+        }
+        try {
+          const hasSession = await hasActiveSupabaseSession();
+          if (!hasSession) return;
+          const cloud = await loadCloudState(stateRef.current.activeKyId);
+          const fromCloud = hydrateStateFromCloud(cloud, stateRef.current.activeKyId);
+          if (!fromCloud) return;
+          loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
+
+          const latestQueue = pendingQueueRef.current;
+          const mergedUnits =
+            countPendingSyncItems(latestQueue) > 0
+              ? mergePendingUnitsIntoCloudState(
+                  fromCloud.donViKys,
+                  stateRef.current.donViKys,
+                  latestQueue
+                )
+              : fromCloud.donViKys;
+          const mergedState: PersistedAppState = {
+            ...fromCloud,
+            donViKys: mergedUnits,
+          };
+
+          const cfgChanged =
+            serializeConfigForDiff(mergedState) !== serializeConfigForDiff(stateRef.current);
+          const prevUnits = buildUnitSnapshotMap(stateRef.current.donViKys);
+          const nextUnits = buildUnitSnapshotMap(mergedState.donViKys);
+          let unitsChanged = prevUnits.size !== nextUnits.size;
+          if (!unitsChanged) {
+            for (const [k, v] of nextUnits.entries()) {
+              if (prevUnits.get(k) !== v) {
+                unitsChanged = true;
+                break;
+              }
+            }
+          }
+
+          recordCloudSnapshot(fromCloud, cloud.unitDocs);
+          setLastSyncedAt(new Date().toISOString());
+          lastSyncCompletedAtRef.current = Date.now();
+          if (cfgChanged || unitsChanged) {
+            setState(mergedState);
+            void idbSet(IDB_KEY, mergedState);
+          }
+        } catch {
+          // Silent background refresh ignores transient errors
+        }
+      })();
+    };
+
+    document.addEventListener('visibilitychange', maybeSilentRefresh);
+    window.addEventListener('focus', maybeSilentRefresh);
+    return () => {
+      document.removeEventListener('visibilitychange', maybeSilentRefresh);
+      window.removeEventListener('focus', maybeSilentRefresh);
+    };
+  }, [recordCloudSnapshot]);
+
+  const refreshUnitFromCloud = useCallback(async (maDonVi: string, kyId?: string) => {
+    if (
+      !isSupabaseConfigured ||
+      !cloudReadyRef.current ||
+      !currentUserIdRef.current ||
+      sessionExpiredRef.current ||
+      syncConflictRef.current
+    ) {
+      return;
+    }
+    const targetKyId = kyId ?? stateRef.current.activeKyId;
+    if (!targetKyId || !maDonVi) return;
+
+    const key = makeUnitSyncKey(targetKyId, maDonVi);
+    const q = pendingQueueRef.current;
+    if (q.dirtyUnits[key] || q.deletedUnits.includes(key)) {
+      // Skip overwriting unsynced local changes on this unit
+      return;
+    }
+
+    try {
+      const doc = await loadSingleCloudUnitDoc(targetKyId, maDonVi);
+      if (!doc) return;
+      // Re-check dirty status after async load in case user edited while loading
+      if (pendingQueueRef.current.dirtyUnits[key]) return;
+
+      const remoteSnap = JSON.stringify(doc.payload);
+      const prevSnap = lastUnitsSnapRef.current.get(key);
+      unitUpdatedAtMapRef.current.set(key, doc.updatedAt ?? null);
+      setLastSyncedAt(new Date().toISOString());
+      lastSyncCompletedAtRef.current = Date.now();
+
+      if (remoteSnap === prevSnap) return;
+      lastUnitsSnapRef.current.set(key, remoteSnap);
+
+      setState((prev) => {
+        const exists = prev.donViKys.some(
+          (u) => u.ky.id === targetKyId && u.maDonVi === maDonVi
+        );
+        const nextDonViKys = exists
+          ? prev.donViKys.map((u) =>
+              u.ky.id === targetKyId && u.maDonVi === maDonVi ? doc.payload : u
+            )
+          : [...prev.donViKys, doc.payload];
+        return {
+          ...prev,
+          donViKys: nextDonViKys,
+        };
+      });
+    } catch (err) {
+      if (isAuthSessionError(err)) {
+        setSessionExpired(true);
+      }
+    }
+  }, []);
+
+  const resolveSyncConflict = useCallback(
+    async (strategy: 'use_cloud' | 'force_local') => {
+      const conflicts = syncConflictRef.current;
+      if (!conflicts || conflicts.length === 0) return;
+
+      if (strategy === 'force_local') {
+        setSyncConflict(null);
+        await flushPendingSyncRef.current({ forceOverwrite: true });
+        return;
+      }
+
+      // 'use_cloud': fetch fresh Cloud payloads for conflicting keys and discard local conflicting edits
+      setCloudStatus('syncing');
+      try {
+        const fetched = await Promise.all(
+          conflicts.map((c) => loadSingleCloudUnitDoc(c.kyId, c.maDonVi))
+        );
+
+        const nextDirty = { ...pendingQueueRef.current.dirtyUnits };
+        const fetchedByKey = new Map<string, CloudUnitDocRow | null>();
+        conflicts.forEach((c, idx) => {
+          delete nextDirty[c.key];
+          fetchedByKey.set(c.key, fetched[idx] ?? null);
+        });
+
+        persistPendingQueue({
+          ...pendingQueueRef.current,
+          dirtyUnits: nextDirty,
+        });
+
+        for (const [key, doc] of fetchedByKey.entries()) {
+          if (doc) {
+            lastUnitsSnapRef.current.set(key, JSON.stringify(doc.payload));
+            unitUpdatedAtMapRef.current.set(key, doc.updatedAt ?? null);
+          }
+        }
+
+        setState((prev) => {
+          let nextDonViKys = [...prev.donViKys];
+          for (const c of conflicts) {
+            const doc = fetchedByKey.get(c.key);
+            if (doc) {
+              const exists = nextDonViKys.some(
+                (u) => u.ky.id === c.kyId && u.maDonVi === c.maDonVi
+              );
+              nextDonViKys = exists
+                ? nextDonViKys.map((u) =>
+                    u.ky.id === c.kyId && u.maDonVi === c.maDonVi ? doc.payload : u
+                  )
+                : [...nextDonViKys, doc.payload];
+            }
+          }
+          return { ...prev, donViKys: nextDonViKys };
+        });
+
+        setSyncConflict(null);
+        if (countPendingSyncItems(pendingQueueRef.current) > 0) {
+          await flushPendingSyncRef.current();
+        } else {
+          setLastSyncedAt(new Date().toISOString());
+          lastSyncCompletedAtRef.current = Date.now();
+          setCloudStatus('synced');
+          setCloudError(null);
+        }
+      } catch (err) {
+        setCloudStatus('error');
+        setCloudError(
+          err instanceof Error ? err.message : 'Không tải được bản dữ liệu mới từ Cloud.'
+        );
+      }
+    },
+    [persistPendingQueue]
+  );
 
   const reauthenticateAndSync = useCallback(
     async (password: string): Promise<{ ok: boolean; error?: string }> => {
@@ -604,61 +1180,19 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: authRes.error };
       }
 
-      setCloudStatus('syncing');
-      try {
-        const isAdminActor = actorProfile.role === 'admin';
-        const assignedUnits =
-          actorProfile.role === 'specialist'
-            ? new Set(
-                curState.phanCongs
-                  .filter((p) => p.chuyenQuanId === actorProfile.id)
-                  .map((p) => p.maDonVi)
-              )
-            : null;
-
-        const nextCfg = serializeConfigForDiff(curState);
-        const nextUnits = buildUnitSnapshotMap(curState.donViKys);
-        const cfgChanged = isAdminActor && nextCfg !== lastConfigSnapRef.current;
-
-        const changedDocs: Array<{ kyId: string; maDonVi: string; payload: DonViKyInput }> = [];
-        for (const d of curState.donViKys) {
-          if (!isAdminActor && assignedUnits && !assignedUnits.has(d.maDonVi)) continue;
-          const key = `${d.ky.id}::${d.maDonVi}`;
-          if (nextUnits.get(key) !== lastUnitsSnapRef.current.get(key)) {
-            changedDocs.push({ kyId: d.ky.id, maDonVi: d.maDonVi, payload: d });
-          }
-        }
-
-        const actor = actorProfile.username;
-        if (cfgChanged) {
-          await saveCloudConfig(extractCloudConfig(curState), actor);
-          lastConfigSnapRef.current = nextCfg;
-        }
-        if (changedDocs.length > 0) {
-          await upsertCloudUnitDocs(changedDocs, actor);
-          for (const d of changedDocs) {
-            lastUnitsSnapRef.current.set(`${d.kyId}::${d.maDonVi}`, JSON.stringify(d.payload));
-          }
-        }
-
-        cloudReadyRef.current = true;
-        setSessionExpired(false);
-        setCloudStatus('synced');
-        setCloudError(null);
-        return { ok: true };
-      } catch (err) {
-        const authLost = isAuthSessionError(err) || !(await hasActiveSupabaseSession());
-        if (authLost) {
-          setSessionExpired(true);
-        }
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Lỗi đồng bộ dữ liệu lên Cloud sau khi đăng nhập lại.';
-        setCloudStatus('error');
-        setCloudError(msg);
-        return { ok: false, error: msg };
+      cloudReadyRef.current = true;
+      setSessionExpired(false);
+      const pushedOk = await flushPendingSyncRef.current();
+      if (!pushedOk) {
+        return {
+          ok: false,
+          error:
+            syncConflictRef.current
+              ? 'Phát hiện xung đột phiên bản trên Cloud — vui lòng chọn cách xử lý.'
+              : 'Lỗi đồng bộ dữ liệu lên Cloud sau khi đăng nhập lại.',
+        };
       }
+      return { ok: true };
     },
     []
   );
@@ -798,13 +1332,20 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           if (!fromCloud) {
             return { ok: false, error: 'Không tải được dữ liệu cấu hình hệ thống từ Cloud.' };
           }
+          clearRetryTimer();
+          retryAttemptRef.current = 0;
+          persistPendingQueue({ ...EMPTY_PENDING_SYNC_QUEUE, dirtyUnits: {}, deletedUnits: [] });
+          unitUpdatedAtMapRef.current.clear();
           loadedKyIdsRef.current = new Set(cloud.loadedKyIds);
-          recordCloudSnapshot(fromCloud);
+          recordCloudSnapshot(fromCloud, cloud.unitDocs);
           cloudReadyRef.current = true;
+          setSyncConflict(null);
           setSessionExpired(false);
           setState(fromCloud);
           setCurrentUserId(authRes.userId);
           void idbSet(IDB_KEY, fromCloud);
+          setLastSyncedAt(new Date().toISOString());
+          lastSyncCompletedAtRef.current = Date.now();
           setCloudStatus('synced');
           setCloudError(null);
           return { ok: true };
@@ -835,8 +1376,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     intentionalLogoutRef.current = true;
     try {
+      clearRetryTimer();
+      retryAttemptRef.current = 0;
       cloudReadyRef.current = false;
       loadedKyIdsRef.current.clear();
+      unitUpdatedAtMapRef.current.clear();
+      persistPendingQueue({ ...EMPTY_PENDING_SYNC_QUEUE, dirtyUnits: {}, deletedUnits: [] });
+      setSyncConflict(null);
+      setLastSyncedAt(null);
       setSessionExpired(false);
       setCloudError(null);
       setCurrentUserId(null);
@@ -849,12 +1396,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       if (isSupabaseConfigured) {
         await signOutSupabase();
         await idbDelete(IDB_KEY);
+        await idbDelete(PENDING_SYNC_KEY);
         setState(createInitialSeedState());
       }
     } finally {
       intentionalLogoutRef.current = false;
     }
-  }, []);
+  }, [clearRetryTimer, persistPendingQueue]);
 
   const changePassword = useCallback(
     async (oldPass: string, newPass: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1146,15 +1694,19 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           loadedKyIdsRef.current.add(id);
         }
         if (docs.length > 0) {
-          const fetchedPayloads = docs.map((d) => d.payload);
+          const dirty = pendingQueueRef.current.dirtyUnits;
           setState((prev) => {
             const existingMap = new Map(
-              prev.donViKys.map((u) => [`${u.ky.id}::${u.maDonVi}`, u])
+              prev.donViKys.map((u) => [makeUnitSyncKey(u.ky.id, u.maDonVi), u])
             );
-            for (const p of fetchedPayloads) {
-              const key = `${p.ky.id}::${p.maDonVi}`;
-              existingMap.set(key, p);
-              lastUnitsSnapRef.current.set(key, JSON.stringify(p));
+            for (const doc of docs) {
+              const p = doc.payload;
+              const key = makeUnitSyncKey(p.ky.id, p.maDonVi);
+              if (!dirty[key]) {
+                existingMap.set(key, p);
+                lastUnitsSnapRef.current.set(key, JSON.stringify(p));
+                unitUpdatedAtMapRef.current.set(key, doc.updatedAt ?? null);
+              }
             }
             return {
               ...prev,
@@ -2809,8 +3361,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     cloudStatus,
     cloudError,
     sessionExpired,
+    pendingSyncCount,
+    lastSyncedAt,
+    syncConflict,
     syncFromCloud,
     reauthenticateAndSync,
+    resolveSyncConflict,
+    refreshUnitFromCloud,
     state,
     currentUser,
     activeKy,

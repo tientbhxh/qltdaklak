@@ -55,8 +55,12 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
     cloudStatus,
     cloudError,
     sessionExpired,
+    pendingSyncCount,
+    lastSyncedAt,
+    syncConflict,
     syncFromCloud,
     reauthenticateAndSync,
+    resolveSyncConflict,
     setActiveKyId,
     switchTestUser,
     logout,
@@ -76,8 +80,16 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
   const [reauthBusy, setReauthBusy] = useState(false);
   const [reauthError, setReauthError] = useState<string | null>(null);
   const [forceOpenReauth, setForceOpenReauth] = useState(false);
+  const [conflictBusy, setConflictBusy] = useState(false);
 
   if (!currentUser) return null;
+
+  const lastSyncedTimeLabel = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
 
   const module1Children: Array<{
     id: NavTab;
@@ -417,31 +429,47 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                 disabled={cloudStatus === 'syncing'}
                 title={
                   cloudStatus === 'error'
-                    ? `Lỗi đồng bộ Supabase: ${cloudError ?? 'Không xác định'}. Bấm để thử tải lại.`
-                    : 'Bấm để tải dữ liệu mới nhất từ Supabase Cloud'
+                    ? `Lỗi đồng bộ Supabase: ${cloudError ?? 'Không xác định'}. Bấm để thử lại.`
+                    : pendingSyncCount > 0
+                      ? `Còn ${pendingSyncCount} thay đổi cục bộ chưa đẩy lên Cloud. Bấm để đẩy & đồng bộ ngay.`
+                      : 'Dữ liệu đã đồng bộ với Supabase Cloud. Bấm để làm mới.'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
-                  cloudStatus === 'synced'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    : cloudStatus === 'syncing'
-                      ? 'border-sky-200 bg-sky-50 text-sky-700'
-                      : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  cloudStatus === 'syncing'
+                    ? 'border-sky-200 bg-sky-50 text-sky-700'
+                    : cloudStatus === 'error'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      : pendingSyncCount > 0
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                 }`}
               >
                 {cloudStatus === 'syncing' ? (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 ) : cloudStatus === 'error' ? (
                   <CloudOff className="h-3.5 w-3.5" />
+                ) : pendingSyncCount > 0 ? (
+                  <UploadCloud className="h-3.5 w-3.5" />
                 ) : (
                   <Cloud className="h-3.5 w-3.5" />
                 )}
-                {cloudStatus === 'synced'
-                  ? 'Cloud: Đã đồng bộ'
-                  : cloudStatus === 'syncing'
-                    ? 'Cloud: Đang đồng bộ...'
-                    : sessionExpired
+                {cloudStatus === 'syncing'
+                  ? pendingSyncCount > 0
+                    ? 'Đang lưu lên Cloud...'
+                    : 'Cloud: Đang đồng bộ...'
+                  : cloudStatus === 'error'
+                    ? sessionExpired
                       ? 'Cloud: Hết phiên Auth'
-                      : 'Cloud: Lỗi đồng bộ'}
+                      : syncConflict && syncConflict.length > 0
+                        ? `Xung đột (${syncConflict.length})`
+                        : pendingSyncCount > 0
+                          ? `Chưa lưu Cloud (${pendingSyncCount})`
+                          : 'Cloud: Lỗi đồng bộ'
+                    : pendingSyncCount > 0
+                      ? `Còn ${pendingSyncCount} mục chưa đẩy Cloud`
+                      : lastSyncedTimeLabel
+                        ? `Đã lưu Cloud (${lastSyncedTimeLabel})`
+                        : 'Cloud: Đã đồng bộ'}
               </button>
             )}
             <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${roleBadge.cls}`}>
@@ -496,7 +524,7 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
                   onClick={() => void syncFromCloud()}
                   className="rounded-md border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-800 hover:bg-rose-100"
                 >
-                  Thử đồng bộ lại
+                  {pendingSyncCount > 0 ? 'Đẩy lên Cloud ngay' : 'Thử đồng bộ lại'}
                 </button>
               )}
             </div>
@@ -505,6 +533,76 @@ export function AppShell({ activeTab, onSelectTab, children }: AppShellProps) {
 
         <main className="flex-1 p-4 sm:p-5">{children}</main>
       </div>
+
+      {/* Modal Phát hiện xung đột đồng bộ giữa 2 máy */}
+      {syncConflict && syncConflict.length > 0 && !sessionExpired && !forceOpenReauth && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-200 bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-start gap-2.5">
+              <div className="rounded-xl bg-amber-100 p-2 text-amber-700">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Phát hiện dữ liệu đã thay đổi trên máy khác
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Dữ liệu các đơn vị dưới đây vừa được cập nhật trên Cloud trong lúc máy này có chỉnh sửa cục bộ chưa đẩy lên. Vui lòng chọn bản dữ liệu muốn giữ lại:
+                </p>
+              </div>
+            </div>
+
+            <div className="mb-4 max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              {syncConflict.map((c) => (
+                <div
+                  key={c.key}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-3 py-2"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      {c.maDonVi} — {c.tenDonVi}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Cập nhật trên Cloud lúc:{' '}
+                      {new Date(c.cloudUpdatedAt).toLocaleString('vi-VN')}
+                      {c.cloudUpdatedBy ? ` (bởi ${c.cloudUpdatedBy})` : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={conflictBusy}
+                onClick={async () => {
+                  setConflictBusy(true);
+                  await resolveSyncConflict('use_cloud');
+                  setConflictBusy(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${conflictBusy ? 'animate-spin' : ''}`} />
+                Tải bản mới nhất từ Cloud
+              </button>
+              <button
+                type="button"
+                disabled={conflictBusy}
+                onClick={async () => {
+                  setConflictBusy(true);
+                  await resolveSyncConflict('force_local');
+                  setConflictBusy(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+              >
+                <UploadCloud className="h-3.5 w-3.5" />
+                Ghi đè bằng bản máy này
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Bắt buộc đăng nhập lại tại chỗ khi hết phiên Auth (không mất dữ liệu đã nhập) */}
       {(sessionExpired || forceOpenReauth) && (
