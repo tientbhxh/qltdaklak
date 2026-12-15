@@ -735,8 +735,8 @@ export function ImportBackupPage() {
               </div>
             )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+              <table className="sticky-report-table w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <th className="p-2">Mã ĐV cũ</th>
@@ -994,8 +994,8 @@ export function ImportBackupPage() {
 
         {/* TAB 2: ĐỐI CHIẾU D11a-TS */}
         {activeTab === 'd11' && (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+            <table className="sticky-report-table w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="p-2">Mã ĐV cũ</th>
@@ -1156,8 +1156,8 @@ export function ImportBackupPage() {
               </span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+              <table className="sticky-report-table w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <th className="p-2">STT</th>
@@ -1283,8 +1283,8 @@ export function ImportBackupPage() {
 
         {/* TAB 4: ĐÃ TRÍCH CSSKBĐ */}
         {activeTab === 'da_trich_csskbd' && (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+            <table className="sticky-report-table w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="p-2">STT</th>
@@ -1374,8 +1374,8 @@ export function ImportBackupPage() {
 
         {/* TAB 5: ĐÃ CHI THÙ LAO */}
         {activeTab === 'da_chi_thu_lao' && (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+            <table className="sticky-report-table w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="p-2">STT</th>
@@ -1513,8 +1513,8 @@ export function ImportBackupPage() {
                 </label>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+              <div className="max-h-[calc(100vh-280px)] min-h-[320px] overflow-auto rounded-lg border border-slate-200">
+                <table className="sticky-report-table w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <th className="p-2">STT</th>
