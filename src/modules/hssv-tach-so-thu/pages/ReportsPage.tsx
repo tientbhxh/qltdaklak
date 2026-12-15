@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, Printer } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
 import { buildFiveReports } from '../engine/reports';
 import { exportReportExcel } from '../io/report-exporters';
+import { exportReportPdf } from '../io/report-pdf-exporter';
 import { useAppStore } from '../store/app-store';
 import type { D11MatchStatus } from '../types';
 
@@ -79,10 +80,10 @@ export function ReportsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Báo cáo Tổng hợp &amp; Xuất Excel — Kỳ báo cáo năm {activeKy.namHienTai}
+            Báo cáo Tổng hợp &amp; Xuất Excel / PDF — Kỳ báo cáo năm {activeKy.namHienTai}
           </h2>
           <p className="text-xs text-slate-500">
-            Hiển thị và xuất Excel đúng theo 3 biểu mẫu chuẩn cùng báo cáo đối chiếu D11a-TS và C12-TS.
+            Hiển thị, xuất Excel và xuất PDF đúng theo 3 biểu mẫu chuẩn cùng báo cáo đối chiếu D11a-TS, C12-TS và tình trạng rà soát.
           </p>
         </div>
 
@@ -114,6 +115,24 @@ export function ReportsPage() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
           >
             <Download className="h-3.5 w-3.5" /> Xuất gộp cả 6 báo cáo (.xlsx)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportReportPdf(tab, bundle, activeKy, state.settings)}
+            title="Mở hộp thoại in / lưu thành file PDF (chọn Lưu dưới dạng PDF)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-700 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+          >
+            <Printer className="h-3.5 w-3.5" /> Xuất tab hiện tại (.pdf)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportReportPdf('all', bundle, activeKy, state.settings)}
+            title="Mở hộp thoại in / lưu thành file PDF gộp cả 6 báo cáo"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+          >
+            <Printer className="h-3.5 w-3.5" /> Xuất gộp cả 6 báo cáo (.pdf)
           </button>
         </div>
       </div>
