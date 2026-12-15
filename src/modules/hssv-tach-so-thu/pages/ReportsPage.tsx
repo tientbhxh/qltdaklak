@@ -21,7 +21,9 @@ export function ReportsPage() {
   const { state, activeKy, unitSummaries } = useAppStore();
   const sep = state.settings.thousandSeparator;
 
-  const [tab, setTab] = useState<'bangtach' | 'csskbd' | 'thulao' | 'd11' | 'c12'>('bangtach');
+  const [tab, setTab] = useState<'bangtach' | 'csskbd' | 'thulao' | 'd11' | 'c12' | 'tinhtrang'>(
+    'bangtach'
+  );
   const [filterCq, setFilterCq] = useState('ALL');
   const [c12Month, setC12Month] = useState(12);
 
@@ -50,9 +52,23 @@ export function ReportsPage() {
     }));
   }, [unitSummaries, filterCq, donViMap]);
 
+  const d11Reasons = useMemo(
+    () => state.reasonConfigs.filter((r) => r.category === 'chenh_lech_d11' && r.isActive),
+    [state.reasonConfigs]
+  );
+
+  const fullNameByUsername = useMemo(
+    () => new Map(state.accounts.map((a) => [a.profile.username, a.profile.fullName])),
+    [state.accounts]
+  );
+
   const bundle = useMemo(
-    () => buildFiveReports(enrichedSummaries, c12Month),
-    [enrichedSummaries, c12Month]
+    () =>
+      buildFiveReports(enrichedSummaries, c12Month, {
+        d11Reasons,
+        fullNameByUsername,
+      }),
+    [enrichedSummaries, c12Month, d11Reasons, fullNameByUsername]
   );
 
   const y1 = activeKy.namHienTai;
@@ -97,7 +113,7 @@ export function ReportsPage() {
             onClick={() => void exportReportExcel('all', bundle, activeKy, state.settings)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
           >
-            <Download className="h-3.5 w-3.5" /> Xuất gộp cả 5 báo cáo (.xlsx)
+            <Download className="h-3.5 w-3.5" /> Xuất gộp cả 6 báo cáo (.xlsx)
           </button>
         </div>
       </div>
@@ -110,6 +126,7 @@ export function ReportsPage() {
           { id: 'thulao', label: '3. Tổng hợp Thù lao' },
           { id: 'd11', label: '4. Chênh lệch D11a-TS', count: bundle.d11Reconcile.length },
           { id: 'c12', label: '5. Đối chiếu C12-TS' },
+          { id: 'tinhtrang', label: '6. Tình trạng rà soát theo CQ' },
         ].map((t) => (
           <button
             key={t.id}
@@ -523,6 +540,145 @@ export function ReportsPage() {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* BẢNG 6: Thống kê tình trạng rà soát của các đơn vị theo Chuyên quản */}
+      {tab === 'tinhtrang' && (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Thống kê trạng thái rà soát theo từng chuyên quản. Riêng các đơn vị{' '}
+            <strong>Đang rà soát</strong> được phân tách số lượng đơn vị còn lệch UNC, lệch C12-TS (Tháng {c12Month}/{y1}) hoặc chưa thuyết minh D11a-TS. Một đơn vị có thể xuất hiện ở nhiều cột lỗi chi tiết; cột{' '}
+            <strong>ĐV còn lệch / chưa TM</strong> đếm số đơn vị duy nhất còn tồn tại ít nhất 1 vấn đề.
+          </p>
+          <div className="max-h-[calc(100vh-265px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+            <table className="sticky-report-table grid-bordered w-full text-xs">
+              <thead>
+                <tr className="bg-amber-50 text-center font-bold text-slate-800">
+                  <th rowSpan={2} className="border border-slate-300 p-2">STT</th>
+                  <th rowSpan={2} className="min-w-[180px] border border-slate-300 p-2">
+                    Chuyên quản
+                  </th>
+                  <th rowSpan={2} className="border border-slate-300 p-2">Tổng số ĐV</th>
+                  <th colSpan={5} className="border border-slate-300 p-2">
+                    Đang rà soát
+                  </th>
+                  <th rowSpan={2} className="border border-slate-300 p-2">Chờ duyệt</th>
+                  <th rowSpan={2} className="border border-slate-300 p-2">Đã chốt khóa</th>
+                  <th rowSpan={2} className="border border-slate-300 p-2">Tỷ lệ duyệt/khóa</th>
+                </tr>
+                <tr className="bg-amber-50 text-center font-bold text-slate-700">
+                  <th className="border border-slate-300 p-1.5">Tổng đang rà soát</th>
+                  <th className="border border-slate-300 p-1.5 text-rose-800">
+                    ĐV còn lệch / chưa TM
+                  </th>
+                  <th className="border border-slate-300 p-1.5">Lệch UNC</th>
+                  <th className="border border-slate-300 p-1.5">
+                    Lệch C12 (T{c12Month})
+                  </th>
+                  <th className="border border-slate-300 p-1.5">Chưa TM D11a-TS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bundle.reviewStatusBySpecialist.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={11} className="border border-slate-200 p-6 text-center text-slate-500">
+                      Chưa có dữ liệu đơn vị trong kỳ báo cáo.
+                    </td>
+                  </tr>
+                ) : (
+                  bundle.reviewStatusBySpecialist.rows.map((r) => (
+                    <tr key={r.chuyenQuan} className="hover:bg-slate-50">
+                      <td className="border border-slate-200 p-2 text-center">{r.stt}</td>
+                      <td className="border border-slate-200 p-2">
+                        <span className="font-mono font-bold text-sky-800">{r.chuyenQuan}</span>
+                        {r.hoTen && (
+                          <span className="ml-1.5 text-slate-600">— {r.hoTen}</span>
+                        )}
+                      </td>
+                      <td className="tabular-nums border border-slate-200 p-2 text-right font-semibold">
+                        {formatCurrency(r.tongDonVi, sep)}
+                      </td>
+                      <td className="tabular-nums border border-slate-200 p-2 text-right font-semibold text-slate-800">
+                        {formatCurrency(r.dangRaSoat, sep)}
+                      </td>
+                      <td
+                        className={`tabular-nums border border-slate-200 p-2 text-right font-bold ${
+                          r.dangRaSoatConVanDe > 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatCurrency(r.dangRaSoatConVanDe, sep)}
+                      </td>
+                      <td
+                        className={`tabular-nums border border-slate-200 p-2 text-right ${
+                          r.dangRaSoatLechUnc > 0 ? 'font-semibold text-rose-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {formatCurrency(r.dangRaSoatLechUnc, sep)}
+                      </td>
+                      <td
+                        className={`tabular-nums border border-slate-200 p-2 text-right ${
+                          r.dangRaSoatLechC12 > 0 ? 'font-semibold text-rose-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {formatCurrency(r.dangRaSoatLechC12, sep)}
+                      </td>
+                      <td
+                        className={`tabular-nums border border-slate-200 p-2 text-right ${
+                          r.dangRaSoatChuaTmD11 > 0
+                            ? 'font-semibold text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {formatCurrency(r.dangRaSoatChuaTmD11, sep)}
+                      </td>
+                      <td className="tabular-nums border border-slate-200 p-2 text-right font-semibold text-amber-700">
+                        {formatCurrency(r.choDuyet, sep)}
+                      </td>
+                      <td className="tabular-nums border border-slate-200 p-2 text-right font-semibold text-emerald-700">
+                        {formatCurrency(r.daChotKhoa, sep)}
+                      </td>
+                      <td className="tabular-nums border border-slate-200 p-2 text-right font-bold text-slate-900">
+                        {r.tyLeHoanThanh}%
+                      </td>
+                    </tr>
+                  ))
+                )}
+                <tr className="bg-amber-50 font-bold text-amber-950">
+                  <td colSpan={2} className="border border-slate-300 p-2 text-center">
+                    Tổng cộng
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.tongDonVi, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.dangRaSoat, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-rose-700">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.dangRaSoatConVanDe, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-rose-700">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.dangRaSoatLechUnc, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-rose-700">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.dangRaSoatLechC12, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-amber-800">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.dangRaSoatChuaTmD11, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-amber-800">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.choDuyet, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right text-emerald-800">
+                    {formatCurrency(bundle.reviewStatusBySpecialist.totals.daChotKhoa, sep)}
+                  </td>
+                  <td className="tabular-nums border border-slate-300 p-2 text-right">
+                    {bundle.reviewStatusBySpecialist.totals.tyLeHoanThanh}%
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>

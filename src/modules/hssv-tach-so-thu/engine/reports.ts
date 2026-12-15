@@ -1,4 +1,5 @@
 import { sumExact } from '@core/math/decimal';
+import { summarizeD11ExplainedDiff } from './d11-reconcile';
 import type { D11BatchReconcileItem, UnitSummaryResult } from '../types';
 
 /**
@@ -103,6 +104,26 @@ export interface C12ReportRow {
   datYeuCau: boolean | null;
 }
 
+export interface ReviewStatusBySpecialistRow {
+  stt: number;
+  chuyenQuan: string;
+  hoTen: string;
+  tongDonVi: number;
+  dangRaSoat: number;
+  dangRaSoatConVanDe: number;
+  dangRaSoatLechUnc: number;
+  dangRaSoatLechC12: number;
+  dangRaSoatChuaTmD11: number;
+  choDuyet: number;
+  daChotKhoa: number;
+  tyLeHoanThanh: number;
+}
+
+export interface BuildReportsOptions {
+  d11Reasons?: ReadonlyArray<{ label: string; requireDetail: boolean }>;
+  fullNameByUsername?: ReadonlyMap<string, string>;
+}
+
 export interface FiveReportsBundle {
   bangTach: {
     rows: BangTachReportRow[];
@@ -121,14 +142,21 @@ export interface FiveReportsBundle {
   };
   d11Reconcile: D11ReportRow[];
   c12Reconcile: C12ReportRow[];
+  reviewStatusBySpecialist: {
+    rows: ReviewStatusBySpecialistRow[];
+    totals: Omit<ReviewStatusBySpecialistRow, 'stt' | 'chuyenQuan' | 'hoTen'>;
+  };
 }
 
+const UNASSIGNED_SPECIALIST = '(Chưa phân công)';
+
 /**
- * Sinh trọn bộ 5 Báo cáo đầu ra chuẩn của Module 1 từ danh sách kết quả các đơn vị.
+ * Sinh trọn bộ Báo cáo đầu ra chuẩn của Module 1 từ danh sách kết quả các đơn vị.
  */
 export function buildFiveReports(
   units: ReadonlyArray<UnitSummaryResult>,
-  c12ThangKt = 12
+  c12ThangKt = 12,
+  options?: BuildReportsOptions
 ): FiveReportsBundle {
   const bangTachRows: BangTachReportRow[] = units.map((u, idx) => ({
     stt: idx + 1,
@@ -237,6 +265,88 @@ export function buildFiveReports(
     };
   });
 
+  const reviewMap = new Map<
+    string,
+    {
+      tongDonVi: number;
+      dangRaSoat: number;
+      dangRaSoatConVanDe: number;
+      dangRaSoatLechUnc: number;
+      dangRaSoatLechC12: number;
+      dangRaSoatChuaTmD11: number;
+      choDuyet: number;
+      daChotKhoa: number;
+    }
+  >();
+
+  for (const u of units) {
+    const cq = u.chuyenQuanUsername?.trim() || UNASSIGNED_SPECIALIST;
+    let bucket = reviewMap.get(cq);
+    if (!bucket) {
+      bucket = {
+        tongDonVi: 0,
+        dangRaSoat: 0,
+        dangRaSoatConVanDe: 0,
+        dangRaSoatLechUnc: 0,
+        dangRaSoatLechC12: 0,
+        dangRaSoatChuaTmD11: 0,
+        choDuyet: 0,
+        daChotKhoa: 0,
+      };
+      reviewMap.set(cq, bucket);
+    }
+
+    bucket.tongDonVi++;
+    if (u.trangThai === 'submitted') {
+      bucket.choDuyet++;
+    } else if (u.trangThai === 'locked') {
+      bucket.daChotKhoa++;
+    } else {
+      bucket.dangRaSoat++;
+      const hasUncDiff = u.tongChenhLechUnc !== 0;
+      const c12 = u.c12ByMonth[c12ThangKt];
+      const hasC12Diff = Boolean(
+        c12 && c12.datYeuCau === false && (c12.chenhLech !== null || c12.chenhLechThe !== null)
+      );
+      const unexplainedD11 = options?.d11Reasons
+        ? summarizeD11ExplainedDiff(u.d11Reconcile.items, options.d11Reasons).unexplainedCount
+        : u.d11Reconcile.missingExplanationsCount;
+      const hasChuaTmD11 = unexplainedD11 > 0;
+
+      if (hasUncDiff) bucket.dangRaSoatLechUnc++;
+      if (hasC12Diff) bucket.dangRaSoatLechC12++;
+      if (hasChuaTmD11) bucket.dangRaSoatChuaTmD11++;
+      if (hasUncDiff || hasC12Diff || hasChuaTmD11) {
+        bucket.dangRaSoatConVanDe++;
+      }
+    }
+  }
+
+  const sortedCqs = Array.from(reviewMap.keys()).sort((a, b) => {
+    if (a === UNASSIGNED_SPECIALIST) return 1;
+    if (b === UNASSIGNED_SPECIALIST) return -1;
+    return a.localeCompare(b, 'vi');
+  });
+
+  const reviewRows: ReviewStatusBySpecialistRow[] = sortedCqs.map((cq, idx) => {
+    const b = reviewMap.get(cq)!;
+    const tyLeHoanThanh =
+      b.tongDonVi > 0
+        ? Math.round(((b.choDuyet + b.daChotKhoa) / b.tongDonVi) * 1000) / 10
+        : 0;
+    return {
+      stt: idx + 1,
+      chuyenQuan: cq,
+      hoTen: options?.fullNameByUsername?.get(cq) ?? '',
+      ...b,
+      tyLeHoanThanh,
+    };
+  });
+
+  const totalDonViAll = sumExact(reviewRows.map((r) => r.tongDonVi));
+  const totalChoDuyetAll = sumExact(reviewRows.map((r) => r.choDuyet));
+  const totalDaChotAll = sumExact(reviewRows.map((r) => r.daChotKhoa));
+
   return {
     bangTach: {
       rows: bangTachRows,
@@ -297,5 +407,22 @@ export function buildFiveReports(
     },
     d11Reconcile,
     c12Reconcile,
+    reviewStatusBySpecialist: {
+      rows: reviewRows,
+      totals: {
+        tongDonVi: totalDonViAll,
+        dangRaSoat: sumExact(reviewRows.map((r) => r.dangRaSoat)),
+        dangRaSoatConVanDe: sumExact(reviewRows.map((r) => r.dangRaSoatConVanDe)),
+        dangRaSoatLechUnc: sumExact(reviewRows.map((r) => r.dangRaSoatLechUnc)),
+        dangRaSoatLechC12: sumExact(reviewRows.map((r) => r.dangRaSoatLechC12)),
+        dangRaSoatChuaTmD11: sumExact(reviewRows.map((r) => r.dangRaSoatChuaTmD11)),
+        choDuyet: totalChoDuyetAll,
+        daChotKhoa: totalDaChotAll,
+        tyLeHoanThanh:
+          totalDonViAll > 0
+            ? Math.round(((totalChoDuyetAll + totalDaChotAll) / totalDonViAll) * 1000) / 10
+            : 0,
+      },
+    },
   };
 }

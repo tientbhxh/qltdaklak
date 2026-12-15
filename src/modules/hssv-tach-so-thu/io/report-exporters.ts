@@ -584,8 +584,93 @@ function addC12Sheet(
   });
 }
 
+function addReviewStatusSheet(
+  wb: ExcelJS.Workbook,
+  bundle: FiveReportsBundle,
+  ky: KyBaoCao,
+  settings: SystemSettings,
+  numFmt: string
+): void {
+  const ws = wb.addWorksheet('TINH_TRANG_RA_SOAT');
+  const totalCols = 11;
+  const thangKt = bundle.c12Reconcile[0]?.thangKt ?? 12;
+  addAgencyHeader(
+    ws,
+    settings,
+    `THỐNG KÊ TÌNH TRẠNG RÀ SOÁT ĐƠN VỊ THEO CHUYÊN QUẢN NĂM ${ky.namHienTai}`,
+    totalCols
+  );
+
+  ws.getCell('A6').value = 'STT';
+  ws.getCell('B6').value = 'Chuyên quản';
+  ws.getCell('C6').value = 'Tổng số đơn vị';
+  ws.getCell('D6').value = 'Đang rà soát';
+  ws.getCell('I6').value = 'Chờ duyệt';
+  ws.getCell('J6').value = 'Đã chốt khóa';
+  ws.getCell('K6').value = 'Tỷ lệ duyệt/khóa (%)';
+
+  ws.getCell('D7').value = 'Tổng đang rà soát';
+  ws.getCell('E7').value = 'ĐV còn lệch / chưa TM';
+  ws.getCell('F7').value = 'Lệch UNC';
+  ws.getCell('G7').value = `Lệch C12 (T${thangKt})`;
+  ws.getCell('H7').value = 'Chưa TM D11a-TS';
+
+  ['A6:A7', 'B6:B7', 'C6:C7', 'D6:H6', 'I6:I7', 'J6:J7', 'K6:K7'].forEach((r) =>
+    ws.mergeCells(r)
+  );
+  styleHeaderCells(ws, 6, totalCols);
+  styleHeaderCells(ws, 7, totalCols);
+
+  const numCols = [3, 4, 5, 6, 7, 8, 9, 10];
+  bundle.reviewStatusBySpecialist.rows.forEach((r, idx) => {
+    const row = ws.getRow(8 + idx);
+    const cqLabel = r.hoTen ? `${r.chuyenQuan} (${r.hoTen})` : r.chuyenQuan;
+    row.values = [
+      r.stt,
+      cqLabel,
+      r.tongDonVi,
+      r.dangRaSoat,
+      r.dangRaSoatConVanDe,
+      r.dangRaSoatLechUnc,
+      r.dangRaSoatLechC12,
+      r.dangRaSoatChuaTmD11,
+      r.choDuyet,
+      r.daChotKhoa,
+      `${r.tyLeHoanThanh}%`,
+    ];
+    styleDataRow(row, totalCols, numCols, numFmt);
+    row.getCell(2).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    row.getCell(11).alignment = { vertical: 'middle', horizontal: 'right' };
+  });
+
+  const t = bundle.reviewStatusBySpecialist.totals;
+  const totIdx = 8 + bundle.reviewStatusBySpecialist.rows.length;
+  const totRow = ws.getRow(totIdx);
+  totRow.values = [
+    'Tổng cộng',
+    '',
+    t.tongDonVi,
+    t.dangRaSoat,
+    t.dangRaSoatConVanDe,
+    t.dangRaSoatLechUnc,
+    t.dangRaSoatLechC12,
+    t.dangRaSoatChuaTmD11,
+    t.choDuyet,
+    t.daChotKhoa,
+    `${t.tyLeHoanThanh}%`,
+  ];
+  ws.mergeCells(totIdx, 1, totIdx, 2);
+  styleDataRow(totRow, totalCols, numCols, numFmt, true);
+  totRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'center' };
+  totRow.getCell(11).alignment = { vertical: 'middle', horizontal: 'right' };
+
+  ws.columns.forEach((col, i) => {
+    col.width = i === 0 ? 7 : i === 1 ? 28 : 16;
+  });
+}
+
 export async function exportReportExcel(
-  target: 'all' | 'bangtach' | 'csskbd' | 'thulao' | 'd11' | 'c12',
+  target: 'all' | 'bangtach' | 'csskbd' | 'thulao' | 'd11' | 'c12' | 'tinhtrang',
   bundle: FiveReportsBundle,
   ky: KyBaoCao,
   settings: SystemSettings
@@ -598,10 +683,11 @@ export async function exportReportExcel(
   if (target === 'all' || target === 'thulao') addThuLaoSheet(wb, bundle, ky, settings, numFmt);
   if (target === 'all' || target === 'd11') addD11Sheet(wb, bundle, ky, settings, numFmt);
   if (target === 'all' || target === 'c12') addC12Sheet(wb, bundle, ky, settings, numFmt);
+  if (target === 'all' || target === 'tinhtrang') addReviewStatusSheet(wb, bundle, ky, settings, numFmt);
 
   const fileName =
     target === 'all'
-      ? `Tong_hop_5_bao_cao_HSSV_${ky.maKy}.xlsx`
+      ? `Tong_hop_6_bao_cao_HSSV_${ky.maKy}.xlsx`
       : `Bao_cao_${target}_HSSV_${ky.maKy}.xlsx`;
   await downloadWorkbookBuffer(wb, fileName);
 }
