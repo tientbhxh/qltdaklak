@@ -1033,6 +1033,7 @@ export interface D03aAnalysisResult {
     giamChuaKipThoi: D03aWarningItem[];
     giamKhongLichSuTang: D03aWarningItem[];
     boQuaLuongKhong: D03aWarningItem[];
+    chuaGiamTheHetHan: D03aWarningItem[];
   };
   stats: {
     totalD03a: number;
@@ -1121,6 +1122,7 @@ export function analyzeUnitD03aImport(params: {
   unit: DonViKyInput;
   mucDongs: ReadonlyArray<MucDongConfig>;
   thuLaoRules?: ReadonlyArray<ThuLaoRuleConfig>;
+  checkMonth?: number;
 }): D03aAnalysisResult {
   const {
     d03aRows,
@@ -1129,6 +1131,7 @@ export function analyzeUnitD03aImport(params: {
     unit,
     mucDongs,
     thuLaoRules = [],
+    checkMonth = 12,
   } = params;
   const mucDongMap = new Map(mucDongs.map((m) => [m.id, m]));
 
@@ -1842,6 +1845,142 @@ export function analyzeUnitD03aImport(params: {
     };
   });
 
+  // Bước 3b: Kiểm tra các mã số BHXH có trong DSTG tháng 12 năm trước hoặc có phát sinh tăng (TYPE = T)
+  // đã hết HSD tại Tháng kiểm tra nhưng chưa có dòng PS giảm (TYPE = G)
+  const checkMonthIdx = toMonthIndex(unit.ky.namHienTai, checkMonth);
+  type ExpiryIncEvent = {
+    kind: 'INC';
+    soBhxh: string;
+    hoTen: string;
+    maQt: string;
+    phuongAn: string;
+    mucLuong: number;
+    namPs: number;
+    thangPs: number;
+    dotPs: number;
+    tuThang: number;
+    tuNam: number;
+    soThang: number;
+    hsdEndIdx: number;
+    sourceFile: string;
+    rowNum: number;
+  };
+  type ExpiryDecEvent = {
+    kind: 'DEC';
+    namPs: number;
+    thangPs: number;
+    dotPs: number;
+  };
+  type ExpiryEvent = ExpiryIncEvent | ExpiryDecEvent;
+
+  const expiryTimelineByPerson = new Map<string, ExpiryEvent[]>();
+  const pushExpiryEvent = (soBhxh: string, ev: ExpiryEvent) => {
+    const list = expiryTimelineByPerson.get(soBhxh) ?? [];
+    list.push(ev);
+    expiryTimelineByPerson.set(soBhxh, list);
+  };
+
+  for (const dstg of dstgThang12Rows) {
+    if (toMonthIndex(dstg.namPs, dstg.thangPs) > checkMonthIdx) continue;
+    pushExpiryEvent(dstg.soBhxh, {
+      kind: 'INC',
+      soBhxh: dstg.soBhxh,
+      hoTen: dstg.hoTen,
+      maQt: dstg.maQt || 'DSTG T12',
+      phuongAn: dstg.pa || '',
+      mucLuong: dstg.mucLuong,
+      namPs: dstg.namPs,
+      thangPs: dstg.thangPs,
+      dotPs: dstg.dotPs,
+      tuThang: dstg.tuThang,
+      tuNam: dstg.tuNam,
+      soThang: dstg.soThang,
+      hsdEndIdx: dstg.hsdEndIdx,
+      sourceFile: 'DSTG tháng 12 năm trước',
+      rowNum: dstg.rowNum,
+    });
+  }
+
+  for (const row of d03aRows) {
+    if (toMonthIndex(row.namPs, row.thangPs) > checkMonthIdx) continue;
+    if (row.type === 'T') {
+      if (row.mucLuong <= 0) continue;
+      const maQtIdx = toMonthIndex(row.namPs, row.thangPs);
+      const denIdx = toMonthIndex(row.denNamD03a, row.denThangD03a);
+      if (denIdx < maQtIdx) continue;
+      pushExpiryEvent(row.soBhxh, {
+        kind: 'INC',
+        soBhxh: row.soBhxh,
+        hoTen: row.hoTen,
+        maQt: row.maQt,
+        phuongAn: row.phuongAn,
+        mucLuong: row.mucLuong,
+        namPs: row.namPs,
+        thangPs: row.thangPs,
+        dotPs: row.dotPs,
+        tuThang: row.tuThang,
+        tuNam: row.tuNam,
+        soThang: row.soThang,
+        hsdEndIdx: toMonthIndex(row.tuNam, row.tuThang) + row.soThang - 1,
+        sourceFile: row.sourceFile,
+        rowNum: row.rowNum,
+      });
+    } else {
+      pushExpiryEvent(row.soBhxh, {
+        kind: 'DEC',
+        namPs: row.namPs,
+        thangPs: row.thangPs,
+        dotPs: row.dotPs,
+      });
+    }
+  }
+
+  const chuaGiamTheHetHan: D03aWarningItem[] = [];
+  for (const events of expiryTimelineByPerson.values()) {
+    events.sort(
+      (a, b) =>
+        a.namPs - b.namPs ||
+        a.thangPs - b.thangPs ||
+        a.dotPs - b.dotPs ||
+        (a.kind === 'INC' ? 0 : 1) - (b.kind === 'INC' ? 0 : 1)
+    );
+    let isOpen = false;
+    let activeHsdEndIdx = -1;
+    let lastInc: ExpiryIncEvent | null = null;
+
+    for (const ev of events) {
+      if (ev.kind === 'INC') {
+        isOpen = true;
+        if (ev.hsdEndIdx >= activeHsdEndIdx) {
+          activeHsdEndIdx = ev.hsdEndIdx;
+          lastInc = ev;
+        }
+      } else {
+        isOpen = false;
+        activeHsdEndIdx = -1;
+      }
+    }
+
+    if (isOpen && lastInc && activeHsdEndIdx < checkMonthIdx) {
+      const hsdEnd = fromMonthIndex(activeHsdEndIdx);
+      chuaGiamTheHetHan.push({
+        soBhxh: lastInc.soBhxh,
+        hoTen: lastInc.hoTen,
+        maQt: lastInc.maQt,
+        phuongAn: lastInc.phuongAn,
+        mucLuong: lastInc.mucLuong,
+        tuThangDisplay: formatYmDisplay(lastInc.tuNam, lastInc.tuThang),
+        denThangD03aDisplay: formatYmDisplay(hsdEnd.year, hsdEnd.month),
+        hsdEndPrevDisplay: formatYmDisplay(hsdEnd.year, hsdEnd.month),
+        soThang: lastInc.soThang,
+        sourceFile: lastInc.sourceFile,
+        rowNum: lastInc.rowNum,
+        lyDo: `Thẻ hết HSD tháng ${formatYmDisplay(hsdEnd.year, hsdEnd.month)} (< Tháng kiểm tra ${formatYmDisplay(unit.ky.namHienTai, checkMonth)}) nhưng chưa có dòng PS giảm (TYPE = G)`,
+      });
+    }
+  }
+  chuaGiamTheHetHan.sort((a, b) => a.soBhxh.localeCompare(b.soBhxh));
+
   return {
     groups,
     recoveryUpgrades,
@@ -1851,6 +1990,7 @@ export function analyzeUnitD03aImport(params: {
       giamChuaKipThoi,
       giamKhongLichSuTang,
       boQuaLuongKhong,
+      chuaGiamTheHetHan,
     },
     stats: {
       totalD03a: d03aRows.length,

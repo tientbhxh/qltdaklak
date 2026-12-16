@@ -1323,6 +1323,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
           kyId={activeKy.id}
           y1={y1}
           y2={y2}
+          selectedThangKt={selectedThangKt}
           unit={unit}
           liveMaDonViMoi={liveMaDonViMoi}
           liveTenDonVi={liveTenDonVi}

@@ -795,4 +795,40 @@ describe('unit-importers: UNC & D03a-TS full workflow', () => {
     });
     expect(analysis.warnings.boSungGiam[0]?.itemKey).toBeTruthy();
   });
+
+  it('cảnh báo Chưa giảm thẻ hết hạn theo Tháng kiểm tra cho DSTG T12 và D03a TYPE=T', async () => {
+    const dstgBuf = await makeBuffer([
+      ['maDvi', 'soBhxh', 'hoTen', 'mucLuong', 'maQt', 'pa', 'tuThang', 'soThang'],
+      ['BD0088A', '000101', 'Hết HSD T09 chưa giảm', 2340000, '202409000001', 'TM', '202410', 12], // HSD 09/2025 < T10 -> CẢNH BÁO
+      ['BD0088A', '000102', 'Hết HSD đúng T10', 2340000, '202410000001', 'TM', '202411', 12], // HSD 10/2025 === T10 -> KHÔNG
+      ['BD0088A', '000103', 'Hết HSD T06 nhưng gia hạn', 2340000, '202406000001', 'TM', '202407', 12], // gia hạn T07/2025 6T -> 12/2025 -> KHÔNG
+    ]);
+    const dstgRes = await parseUnitDstgThang12File(dstgBuf, TARGET_UNIT);
+    expect(dstgRes.fileError).toBeUndefined();
+
+    const d03aBuf = await makeBuffer([
+      ['HO_VA_TEN', 'SO_SO_BHXH', 'MUC_LUONG', 'MA_DON_VI', 'GHI_CHU', 'TY_LE_NSNN', 'TU_THANG', 'DEN_THANG', 'SO_THANG', 'MA_QT', 'TYPE'],
+      ['Gia hạn 000103', '000103', 2340000, 'BD0088A', 'TM', 35, '202507', '202507', 6, '202507000001', 'T'],
+      ['Tăng rồi giảm 000104', '000104', 2340000, 'BD0088A', 'TM', 35, '202502', '202502', 6, '202502000001', 'T'],
+      ['Tăng rồi giảm 000104', '000104', 0, 'BD0088A', 'GH', 0, '202508', '202508', 0, '202508000001', 'G'],
+      ['Tái tăng hết hạn 000105', '000105', 2340000, 'BD0088A', 'TM', 35, '202501', '202501', 3, '202501000001', 'T'],
+      ['Tái tăng hết hạn 000105', '000105', 0, 'BD0088A', 'GH', 0, '202504', '202504', 0, '202504000001', 'G'],
+      ['Tái tăng hết hạn 000105', '000105', 2340000, 'BD0088A', 'TM', 35, '202506', '202506', 3, '202506000001', 'T'], // HSD 08/2025 < T10 -> CẢNH BÁO
+    ]);
+    const d03Res = await parseUnitD03aFiles([{ name: 'D03a_Exp.xlsx', buffer: d03aBuf }], TARGET_UNIT);
+    expect(d03Res.fileError).toBeUndefined();
+
+    const analysis = analyzeUnitD03aImport({
+      d03aRows: d03Res.rows,
+      psTangGiamRows: [],
+      dstgThang12Rows: dstgRes.rows,
+      unit: makeBaseUnit(),
+      mucDongs: [MUC_DONG_65],
+      checkMonth: 10,
+    });
+
+    expect(analysis.warnings.chuaGiamTheHetHan.map((w) => w.soBhxh)).toEqual(['000101', '000105']);
+    expect(analysis.warnings.chuaGiamTheHetHan[0]?.hsdEndPrevDisplay).toBe('09/2025');
+    expect(analysis.warnings.chuaGiamTheHetHan[1]?.hsdEndPrevDisplay).toBe('08/2025');
+  });
 });

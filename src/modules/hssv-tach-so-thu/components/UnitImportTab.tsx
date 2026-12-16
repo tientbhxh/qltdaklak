@@ -51,6 +51,7 @@ interface UnitImportTabProps {
   kyId: string;
   y1: number;
   y2: number;
+  selectedThangKt: number;
   unit: DonViKyInput;
   liveMaDonViMoi?: string;
   liveTenDonVi: string;
@@ -76,6 +77,7 @@ export function UnitImportTab({
   kyId,
   y1,
   y2,
+  selectedThangKt,
   unit,
   liveMaDonViMoi,
   liveTenDonVi,
@@ -184,7 +186,7 @@ export function UnitImportTab({
 
   // Phân tích D03a-TS + chuẩn hóa mức lương giảm từ PS tăng giảm + đối chiếu DSTG T12
   const d03aAnalysis = useMemo(() => {
-    if (cache.d03aRows.length === 0) return null;
+    if (cache.d03aRows.length === 0 && cache.dstgThang12.length === 0) return null;
     return analyzeUnitD03aImport({
       d03aRows: cache.d03aRows,
       psTangGiamRows: cache.psTangGiam,
@@ -192,8 +194,9 @@ export function UnitImportTab({
       unit,
       mucDongs: activeMucDongs,
       thuLaoRules,
+      checkMonth: selectedThangKt,
     });
-  }, [cache.d03aRows, cache.psTangGiam, cache.dstgThang12, unit, activeMucDongs, thuLaoRules]);
+  }, [cache.d03aRows, cache.psTangGiam, cache.dstgThang12, unit, activeMucDongs, thuLaoRules, selectedThangKt]);
 
   const effectiveGroups = useMemo(() => {
     if (!d03aAnalysis) return [];
@@ -638,6 +641,13 @@ export function UnitImportTab({
           rows: d03aAnalysis.warnings.boQuaLuongKhong,
           fileName: `${unit.maDonVi}_Canh_bao_Bo_qua_luong_0.xlsx`,
         },
+        {
+          key: 'chuaGiamTheHetHan',
+          title: `6. Chưa giảm thẻ hết hạn (HSD < Tháng ${selectedThangKt}/${y1})`,
+          desc: `Các mã số có trong DSTG tháng 12 năm trước hoặc có phát sinh tăng (TYPE = T) đã hết hạn sử dụng trước Tháng ${selectedThangKt}/${y1} nhưng chưa có dòng PS giảm (TYPE = G) — không đưa vào Bảng đối chiếu.`,
+          rows: d03aAnalysis.warnings.chuaGiamTheHetHan,
+          fileName: `${unit.maDonVi}_Canh_bao_Chua_giam_the_het_han_T${selectedThangKt}.xlsx`,
+        },
       ]
     : [];
 
@@ -871,6 +881,17 @@ export function UnitImportTab({
                       ? `Cập nhật bộ nhớ đệm gần nhất: ${new Date(cache.updatedAt).toLocaleString('vi-VN')}`
                       : 'Chưa có dữ liệu đệm cho đơn vị này.'
                     : 'Đang tải bộ nhớ đệm cục bộ...'}
+                </div>
+                <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] text-sky-900">
+                  <span>
+                    Tháng kiểm tra đang áp dụng để rà soát thẻ hết hạn:{' '}
+                    <strong>
+                      Tháng {selectedThangKt}/{y1}
+                    </strong>
+                  </span>
+                  <span className="text-sky-700">
+                    (Lấy theo Tháng kiểm tra đã chọn tại Bảng đối chiếu — muốn thay đổi, vui lòng đổi ở tab Đối chiếu C12-TS)
+                  </span>
                 </div>
               </div>
               {editable &&
