@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
+import { formatDateVi } from '@core/utils/date';
 import type { MucDongConfig, ThousandSeparator, ThuLaoRuleConfig } from '@core/types';
 import { useConfirm } from '@core/ui/ConfirmDialog';
 import { MucDongOptions } from './MucDongOptions';
@@ -818,7 +819,7 @@ export function UnitImportTab({
                       <tr key={row.rowNum} className="border-b border-slate-100 hover:bg-slate-50/70">
                         <td className="p-2 font-mono text-slate-500">{row.rowNum}</td>
                         <td className="p-2 font-mono font-semibold text-slate-900">{row.soUnc || '—'}</td>
-                        <td className="p-2 font-mono">{row.ngayUnc || '—'}</td>
+                        <td className="p-2 font-mono">{formatDateVi(row.ngayUnc)}</td>
                         <td className="p-2 font-mono">{row.maDonViFile || '—'}</td>
                         <td className="tabular-nums p-2 text-right font-semibold">
                           {formatCurrency(row.soTienUnc, separator)}

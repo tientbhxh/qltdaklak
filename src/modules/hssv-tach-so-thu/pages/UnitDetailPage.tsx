@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { Decimal, formatCurrency, parseSmartNumber, roundDownToZero, sumExact } from '@core/math/decimal';
+import { formatDateVi } from '@core/utils/date';
 import type {
   MucDongConfig,
   PhatSinhTypeConfig,
@@ -1994,7 +1995,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                   {formatCurrency(u.soTienUnc, sep)}
                                 </span>
                                 <span className="text-slate-300">•</span>
-                                <span className="font-mono text-slate-600">{u.ngayUnc}</span>
+                                <span className="font-mono text-slate-600">{formatDateVi(u.ngayUnc)}</span>
                                 <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
                                   {u.loaiUnc}
                                 </span>
@@ -2034,7 +2035,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                         askConfirm(
                                           {
                                             title: 'Xóa chứng từ UNC',
-                                            message: `Bạn có chắc chắn muốn xóa chứng từ UNC (${u.soUnc ? `số ${u.soUnc}, ` : ''}${formatCurrency(u.soTienUnc, sep)}, ngày ${u.ngayUnc})?`,
+                                            message: `Bạn có chắc chắn muốn xóa chứng từ UNC (${u.soUnc ? `số ${u.soUnc}, ` : ''}${formatCurrency(u.soTienUnc, sep)}, ngày ${formatDateVi(u.ngayUnc)})?`,
                                           },
                                           () =>
                                             upsertCum(maDonVi, {
@@ -3408,7 +3409,7 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                   `Số UNC: ${x.unc.soUnc || '(Chưa có số UNC)'} | Số tiền: ${formatCurrency(
                     x.unc.soTienUnc,
                     sep
-                  )} | Ngày: ${x.unc.ngayUnc} | Loại: ${x.unc.loaiUnc}`;
+                  )} | Ngày: ${formatDateVi(x.unc.ngayUnc)} | Loại: ${x.unc.loaiUnc}`;
 
                 let message: string;
                 const firstItem = items[0];
