@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   Lock,
   Pencil,
   Plus,
@@ -31,6 +32,7 @@ import { MucDongOptions } from '../components/MucDongOptions';
 import { UncPickerModal, type UncPickerSelectionItem } from '../components/UncPickerModal';
 import { UnitImportTab } from '../components/UnitImportTab';
 import { reconcileC12AtMonth } from '../engine/c12-reconcile';
+import { exportD11TongHopExcel } from '../io/d11-summary-exporter';
 import { calculateAdjustment, resolveAdjustmentDefaultFlags } from '../engine/cum-calc';
 import { summarizeD11ExplainedDiff } from '../engine/d11-reconcile';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
@@ -817,6 +819,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
   const liveDonVi = state.donVis.find((d) => d.maDonVi === unit.maDonVi);
   const liveMaDonViMoi = liveDonVi?.maDonViMoi ?? summary.maDonViMoi;
   const liveTenDonVi = liveDonVi?.tenDonVi ?? summary.tenDonVi;
+  const specialistFullName =
+    state.accounts.find((a) => a.profile.username === summary.chuyenQuanUsername)?.profile
+      .fullName ?? '';
 
   const tongTienUncDonVi = sumExact(summary.cums.map((c) => c.tongTienUnc));
   const tongPsY1 = summary.hssvDongY1;
@@ -2988,11 +2993,38 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                       {formatCurrency(summary.d11Reconcile.tongThuLaoChot, sep)}
                     </span>
                   </div>
-                  <div className="text-slate-600">
-                    Trong ngưỡng làm tròn: <strong>{summary.d11Reconcile.countAutoAdjusted}</strong> • Vượt ngưỡng:{' '}
-                    <strong className={summary.d11Reconcile.countMismatchOverThreshold > 0 ? 'text-rose-700' : 'text-slate-800'}>
-                      {summary.d11Reconcile.countMismatchOverThreshold}
-                    </strong>
+                  <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                    <span>
+                      Trong ngưỡng làm tròn: <strong>{summary.d11Reconcile.countAutoAdjusted}</strong> • Vượt ngưỡng:{' '}
+                      <strong className={summary.d11Reconcile.countMismatchOverThreshold > 0 ? 'text-rose-700' : 'text-slate-800'}>
+                        {summary.d11Reconcile.countMismatchOverThreshold}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={unexplainedD11Count > 0}
+                      title={
+                        unexplainedD11Count > 0
+                          ? `Cần thuyết minh toàn bộ ${unexplainedD11Count} đợt chênh lệch D11a-TS trước khi tạo Mẫu D11 tổng hợp`
+                          : 'Xuất Mẫu D11-TS tổng hợp (.xlsx) từ các dòng phát sinh trên Bảng đối chiếu'
+                      }
+                      onClick={() =>
+                        void exportD11TongHopExcel({
+                          unit,
+                          summary,
+                          mucDongMap: engineContext.mucDongMap,
+                          separator: sep,
+                          liveMaDonViMoi,
+                          liveTenDonVi,
+                          specialistFullName,
+                          settings: state.settings,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Xuất Mẫu D11 tổng hợp (.xlsx)
+                    </button>
                   </div>
                 </div>
 
