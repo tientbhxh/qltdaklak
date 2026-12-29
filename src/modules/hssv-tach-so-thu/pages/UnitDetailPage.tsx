@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { Decimal, formatCurrency, parseSmartNumber, roundDownToZero, sumExact } from '@core/math/decimal';
-import { formatDateVi } from '@core/utils/date';
+import { formatDateVi, parseDateViToIso } from '@core/utils/date';
 import type {
   MucDongConfig,
   PhatSinhTypeConfig,
@@ -773,12 +773,13 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
 
   const startEditUnc = (cumId: string, u: UncInput) => {
     setUncEditError(null);
+    const formattedNgay = formatDateVi(u.ngayUnc);
     setEditingUnc({
       cumId,
       uncId: u.id,
       soUnc: u.soUnc ?? '',
       soTienUnc: formatCurrency(u.soTienUnc, sep),
-      ngayUnc: u.ngayUnc,
+      ngayUnc: formattedNgay === '—' ? '' : formattedNgay,
       loaiUnc: u.loaiUnc,
     });
   };
@@ -790,9 +791,9 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
       setUncEditError('Số tiền UNC không hợp lệ.');
       return;
     }
-    const ngay = editingUnc.ngayUnc.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ngay)) {
-      setUncEditError('Ngày UNC không hợp lệ.');
+    const ngay = parseDateViToIso(editingUnc.ngayUnc);
+    if (!ngay) {
+      setUncEditError('Ngày UNC không hợp lệ (nhập theo định dạng dd/mm/yyyy, VD: 25/12/2026).');
       return;
     }
     const next = dot.uncs.map((x, i) =>
@@ -1939,14 +1940,16 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                                   className="tabular-nums w-32 rounded border border-sky-400 bg-white px-2 py-0.5 text-right font-semibold"
                                 />
                                 <input
-                                  type="date"
+                                  type="text"
                                   value={editingUnc.ngayUnc}
                                   onChange={(e) =>
                                     setEditingUnc((cur) =>
                                       cur ? { ...cur, ngayUnc: e.target.value } : null
                                     )
                                   }
-                                  className="rounded border border-sky-400 bg-white px-1.5 py-0.5"
+                                  placeholder="dd/mm/yyyy"
+                                  title="Ngày UNC theo định dạng dd/mm/yyyy (VD: 25/12/2026)"
+                                  className="w-28 rounded border border-sky-400 bg-white px-2 py-0.5 font-mono text-xs"
                                 />
                                 <select
                                   value={editingUnc.loaiUnc}
