@@ -697,7 +697,7 @@ async function importLegacySingleD11Validated(
     const targetUnitKy = unitRes.donVi ? existingUnitMap.get(unitRes.donVi.maDonVi) : undefined;
     const isLockedUnit = targetUnitKy?.trangThai === 'locked';
     if (isLockedUnit && unitRes.donVi) {
-      errors.push('Đơn vị đã khóa số liệu — bỏ qua không ghi đè');
+      warnings.push('Đơn vị đã khóa sổ (chỉ ghi đè nếu Admin tick cho phép)');
       const prev = lockedSkippedMap.get(unitRes.donVi.maDonVi);
       if (prev) prev.rowCount += 1;
       else {
@@ -720,21 +720,19 @@ async function importLegacySingleD11Validated(
         const prevRec = existingRecordMap.get(key);
         if (!prevRec) {
           newCount++;
-          badge = 'Thêm mới';
+          badge = isLockedUnit ? 'Đã khóa • Mới' : 'Thêm mới';
           soSanh = 'Chưa có trên hệ thống';
         } else if (prevRec.thuLaoD11 === thuLaoD11) {
           unchangedCount++;
-          badge = 'Trùng khớp';
+          badge = isLockedUnit ? 'Đã khóa • Khớp' : 'Trùng khớp';
           soSanh = `Khớp hiện có (${formatCurrency(prevRec.thuLaoD11, separator)})`;
         } else {
           changedCount++;
-          badge = 'Đổi số tiền';
+          badge = isLockedUnit ? 'Đã khóa • Đổi tiền' : 'Đổi số tiền';
           soSanh = `Cũ: ${formatCurrency(prevRec.thuLaoD11, separator)} → Mới: ${formatCurrency(thuLaoD11, separator)}`;
           warnings.push('Thù lao thay đổi so với dữ liệu hiện có (giữ nguyên giải trình chuyên quản)');
         }
       }
-    } else if (isLockedUnit) {
-      soSanh = 'Đơn vị đã khóa';
     }
 
     const status: ImportPreviewRow['status'] =
@@ -779,7 +777,7 @@ async function importLegacySingleD11Validated(
     let onlyExistingCount = 0;
     let sysRowNum = -1;
     for (const u of existingUnits) {
-      if (u.trangThai === 'locked' || !unitsInFile.has(u.maDonVi)) continue;
+      if (!unitsInFile.has(u.maDonVi)) continue;
       for (const rec of u.d11Records) {
         const key = `${u.maDonVi}__${buildDotKey(rec.namPs, rec.thangPs, rec.dotPs)}`;
         if (!matchedKeys.has(key)) {
@@ -1002,36 +1000,6 @@ export async function importStandardD11FilesValidated(
         continue;
       }
 
-      const isLocked = existingUnitMap.get(donVi.maDonVi)?.trangThai === 'locked';
-      if (isLocked) {
-        const prev = lockedSkippedMap.get(donVi.maDonVi);
-        if (prev) prev.rowCount += 1;
-        else {
-          lockedSkippedMap.set(donVi.maDonVi, {
-            maDonVi: donVi.maDonVi,
-            tenDonVi: donVi.tenDonVi,
-            rowCount: 1,
-          });
-        }
-        errorPreviewRows.push({
-          rowNum: errRowSeq++,
-          cells: {
-            maDonVi: donVi.maDonVi,
-            maDonViMoi: donVi.maDonViMoi ?? '',
-            tenDonVi: donVi.tenDonVi,
-            dotGoc: '—',
-            phaiChi: '—',
-            thuHoi: '—',
-            thuLaoD11: '—',
-            soSanh: 'Đơn vị đã khóa',
-          },
-          status: 'error',
-          badge: 'Đã khóa',
-          messages: [`File "${file.name}": Đơn vị ${donVi.maDonVi} đã khóa số liệu — bỏ qua không ghi đè.`],
-        });
-        continue;
-      }
-
       const startRow = findTstD11DataStartRow(ws);
       let hasDataRowInFile = false;
       for (let r = startRow; r <= ws.rowCount; r++) {
@@ -1197,19 +1165,6 @@ export async function importStandardD11FilesValidated(
         if (dotErr) errs.push(`File "${file.name}" - dòng ${r}: ${dotErr}`);
         if (thuLaoNum === null) errs.push(`File "${file.name}" - dòng ${r}: Số tiền thù lao không hợp lệ`);
 
-        if (unitRes.donVi && existingUnitMap.get(unitRes.donVi.maDonVi)?.trangThai === 'locked') {
-          errs.push(`File "${file.name}" - dòng ${r}: Đơn vị đã khóa số liệu — bỏ qua không ghi đè`);
-          const prev = lockedSkippedMap.get(unitRes.donVi.maDonVi);
-          if (prev) prev.rowCount += 1;
-          else {
-            lockedSkippedMap.set(unitRes.donVi.maDonVi, {
-              maDonVi: unitRes.donVi.maDonVi,
-              tenDonVi: unitRes.donVi.tenDonVi,
-              rowCount: 1,
-            });
-          }
-        }
-
         if (errs.length > 0 || !unitRes.donVi || !parsed || thuLaoNum === null) {
           errorPreviewRows.push({
             rowNum: r,
@@ -1288,7 +1243,20 @@ export async function importStandardD11FilesValidated(
     const key = `${targetCode}__${b.dotKey}`;
 
     unitsInFile.add(targetCode);
+    const isLockedUnit = existingUnitMap.get(targetCode)?.trangThai === 'locked';
     const warnings: string[] = [];
+    if (isLockedUnit) {
+      warnings.push('Đơn vị đã khóa sổ (chỉ ghi đè nếu Admin tick cho phép)');
+      const prev = lockedSkippedMap.get(targetCode);
+      if (prev) prev.rowCount += 1;
+      else {
+        lockedSkippedMap.set(targetCode, {
+          maDonVi: b.donVi.maDonVi,
+          tenDonVi: b.donVi.tenDonVi,
+          rowCount: 1,
+        });
+      }
+    }
     let badge: string | undefined;
     let soSanh = `${b.rowCount} lượt`;
 
@@ -1297,15 +1265,15 @@ export async function importStandardD11FilesValidated(
       const prevRec = existingRecordMap.get(key);
       if (!prevRec) {
         newCount++;
-        badge = 'Thêm mới';
+        badge = isLockedUnit ? 'Đã khóa • Mới' : 'Thêm mới';
         soSanh = `Chưa có (${b.rowCount} lượt)`;
       } else if (prevRec.thuLaoD11 === thuLaoD11) {
         unchangedCount++;
-        badge = 'Trùng khớp';
+        badge = isLockedUnit ? 'Đã khóa • Khớp' : 'Trùng khớp';
         soSanh = `Khớp hiện có (${formatCurrency(prevRec.thuLaoD11, separator)}) • ${b.rowCount} lượt`;
       } else {
         changedCount++;
-        badge = 'Đổi số tiền';
+        badge = isLockedUnit ? 'Đã khóa • Đổi tiền' : 'Đổi số tiền';
         soSanh = `Cũ: ${formatCurrency(prevRec.thuLaoD11, separator)} → Mới: ${formatCurrency(thuLaoD11, separator)} (${b.rowCount} lượt)`;
         warnings.push('Thù lao thay đổi so với dữ liệu hiện có (giữ nguyên giải trình chuyên quản)');
       }
@@ -1347,7 +1315,7 @@ export async function importStandardD11FilesValidated(
     let onlyExistingCount = 0;
     let sysRowNum = -1;
     for (const u of existingUnits) {
-      if (u.trangThai === 'locked' || !unitsInFile.has(u.maDonVi)) continue;
+      if (!unitsInFile.has(u.maDonVi)) continue;
       for (const rec of u.d11Records) {
         const key = `${u.maDonVi}__${buildDotKey(rec.namPs, rec.thangPs, rec.dotPs)}`;
         if (!matchedKeys.has(key)) {

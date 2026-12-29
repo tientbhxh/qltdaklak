@@ -262,6 +262,7 @@ export function ImportBackupPage() {
     nsY1: number;
     lyDo: string;
   } | null>(null);
+  const [overwriteLockedUnits, setOverwriteLockedUnits] = useState(false);
 
   const resetAllEditing = () => {
     setEditingSl(null);
@@ -282,6 +283,55 @@ export function ImportBackupPage() {
   );
 
   const q = search.trim().toLowerCase();
+
+  const previewLockedUnits = useMemo(() => {
+    if (!importPreview || (importPreview.kind !== 'd11' && importPreview.kind !== 'c12')) {
+      return [] as Array<{ maDonVi: string; tenDonVi: string; rowCount: number }>;
+    }
+    const unitMap = new Map(activeDonViKys.map((u) => [u.maDonVi, u]));
+    const locked: Array<{ maDonVi: string; tenDonVi: string; rowCount: number }> = [];
+    for (const [maDv, rows] of importPreview.result.data.entries()) {
+      const u = unitMap.get(maDv);
+      if (u && u.trangThai === 'locked' && rows.length > 0) {
+        locked.push({
+          maDonVi: maDv,
+          tenDonVi: u.tenDonVi,
+          rowCount: rows.length,
+        });
+      }
+    }
+    return locked.sort((a, b) => a.maDonVi.localeCompare(b.maDonVi));
+  }, [importPreview, activeDonViKys]);
+
+  const lockedUnitsWarningBox =
+    previewLockedUnits.length > 0 ? (
+      <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+        <div>
+          <strong>
+            Cảnh báo: Có {previewLockedUnits.length} đơn vị đã khóa sổ trong file import:
+          </strong>{' '}
+          <span className="text-[11px] text-amber-900">
+            {previewLockedUnits
+              .map((u) => `${u.maDonVi} - ${u.tenDonVi} (${u.rowCount} dòng)`)
+              .join('; ')}
+          </span>
+        </div>
+        <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-amber-950">
+          <input
+            type="checkbox"
+            checked={overwriteLockedUnits}
+            onChange={(e) => setOverwriteLockedUnits(e.target.checked)}
+            className="h-4 w-4 rounded border-amber-400 text-amber-700"
+          />
+          <span>
+            Cho phép ghi đè / cập nhật cả {previewLockedUnits.length} đơn vị đã khóa sổ
+          </span>
+        </label>
+        <div className="text-[11px] text-amber-800">
+          Nếu không tick chọn, hệ thống sẽ giữ nguyên số liệu của các đơn vị đã khóa sổ và chỉ cập nhật các đơn vị chưa khóa.
+        </div>
+      </div>
+    ) : null;
 
   const handleStandardFile = async (
     kind: ImportTabKey,
@@ -321,6 +371,7 @@ export function ImportBackupPage() {
           activeDonViKys
         );
         setD11SaveMode('merge');
+        setOverwriteLockedUnits(false);
         setImportPreview({ kind, result });
       } else {
         const file = files[0]!;
@@ -332,15 +383,19 @@ export function ImportBackupPage() {
             activeMucDongs,
             sep
           );
+          setOverwriteLockedUnits(false);
           setImportPreview({ kind, result });
         } else if (kind === 'c12') {
           const result = await importStandardC12Validated(buf, state.donVis, y1, sep);
+          setOverwriteLockedUnits(false);
           setImportPreview({ kind, result });
         } else if (kind === 'da_trich_csskbd') {
           const result = await importStandardDaTrichCsskbdValidated(buf, state.donVis, sep);
+          setOverwriteLockedUnits(false);
           setImportPreview({ kind, result });
         } else {
           const result = await importStandardDaChiThuLaoValidated(buf, state.donVis, sep);
+          setOverwriteLockedUnits(false);
           setImportPreview({ kind, result });
         }
       }
@@ -361,24 +416,40 @@ export function ImportBackupPage() {
         text: `Đã import ${cnt} dòng SL năm trước vào năm ${y1}.`,
       });
     } else if (importPreview.kind === 'd11') {
-      const cnt = applyStandardD11(importPreview.result.data, d11SaveMode);
+      const cnt = applyStandardD11(importPreview.result.data, d11SaveMode, {
+        includeLockedUnits: overwriteLockedUnits,
+      });
       const modeText =
         d11SaveMode === 'replace_units' ? 'thay thế theo đơn vị' : 'gộp & cập nhật';
+      const lockedNote =
+        previewLockedUnits.length > 0
+          ? overwriteLockedUnits
+            ? ` (đã ghi đè ${previewLockedUnits.length} đơn vị đã khóa sổ)`
+            : ` (bỏ qua ${previewLockedUnits.length} đơn vị đã khóa sổ)`
+          : '';
       setStatusMsg({
         ok: true,
-        text: `Đã import ${cnt} dòng đối chiếu D11a-TS (${modeText}) vào năm ${y1}.`,
+        text: `Đã import ${cnt} dòng đối chiếu D11a-TS (${modeText}) vào năm ${y1}${lockedNote}.`,
       });
     } else if (importPreview.kind === 'c12') {
-      const cnt = applyStandardC12(importPreview.result.data);
+      const cnt = applyStandardC12(importPreview.result.data, {
+        includeLockedUnits: overwriteLockedUnits,
+      });
       const months = importPreview.result.detectedMonths ?? [];
       if (months.length === 1 && months[0]) {
         setSelectedThangKt(months[0]);
       }
       const monthDesc =
         months.length === 1 ? `Tháng ${months[0]}/${y1}` : `${months.length} tháng của năm ${y1}`;
+      const lockedNote =
+        previewLockedUnits.length > 0
+          ? overwriteLockedUnits
+            ? `; đã ghi đè ${previewLockedUnits.length} đơn vị đã khóa sổ`
+            : `; bỏ qua ${previewLockedUnits.length} đơn vị đã khóa sổ`
+          : '';
       setStatusMsg({
         ok: true,
-        text: `Đã cập nhật ${cnt} bản ghi số dư C12-TS (${monthDesc}, đã tự đổi dấu Tiền cuối kỳ để đối chiếu).`,
+        text: `Đã cập nhật ${cnt} bản ghi số dư C12-TS (${monthDesc}, đã tự đổi dấu Tiền cuối kỳ để đối chiếu${lockedNote}).`,
       });
     } else if (importPreview.kind === 'da_trich_csskbd') {
       const cnt = applyStandardDaTrichCsskbd(importPreview.result.data);
@@ -1759,14 +1830,7 @@ export function ImportBackupPage() {
                   </span>
                 </div>
 
-                {importPreview.result.d11DiffSummary.lockedSkippedUnits.length > 0 && (
-                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
-                    <strong>Đơn vị đã khóa (tự động bỏ qua không ghi đè):</strong>{' '}
-                    {importPreview.result.d11DiffSummary.lockedSkippedUnits
-                      .map((u) => `${u.maDonVi} - ${u.tenDonVi} (${u.rowCount} dòng)`)
-                      .join('; ')}
-                  </div>
-                )}
+                {lockedUnitsWarningBox}
 
                 <div className="grid gap-2 sm:grid-cols-2">
                   <label
@@ -1818,6 +1882,8 @@ export function ImportBackupPage() {
                   </label>
                 </div>
               </div>
+            ) : importPreview.kind === 'c12' && lockedUnitsWarningBox ? (
+              lockedUnitsWarningBox
             ) : undefined
           }
           onConfirm={handleConfirmImportPreview}

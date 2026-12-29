@@ -297,9 +297,13 @@ interface AppStoreContextValue {
   ) => { ok: boolean; rowCount?: number; unitCount?: number; error?: string };
   applyStandardD11: (
     byUnit: Map<string, D11RecordInput[]>,
-    mode?: 'merge' | 'replace_units'
+    mode?: 'merge' | 'replace_units',
+    options?: { includeLockedUnits?: boolean }
   ) => number;
-  applyStandardC12: (byUnit: Map<string, C12ImportInput[]>) => number;
+  applyStandardC12: (
+    byUnit: Map<string, C12ImportInput[]>,
+    options?: { includeLockedUnits?: boolean }
+  ) => number;
   applyStandardDaChi: (
     byUnit: Map<string, { csskbdDaChi: number; thuLaoDaChi: number }>
   ) => number;
@@ -2954,7 +2958,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const applyStandardD11 = useCallback(
     (
       byUnit: Map<string, D11RecordInput[]>,
-      mode: 'merge' | 'replace_units' = 'merge'
+      mode: 'merge' | 'replace_units' = 'merge',
+      options?: { includeLockedUnits?: boolean }
     ) => {
       if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
       let count = 0;
@@ -2962,7 +2967,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         donViKys: prev.donViKys.map((d) => {
           if (d.ky.id !== activeKy.id) return d;
-          if (d.trangThai === 'locked') return d;
+          if (d.trangThai === 'locked' && !options?.includeLockedUnits) return d;
           const incomingRows = byUnit.get(d.maDonVi);
           if (!incomingRows) return d;
 
@@ -2975,9 +2980,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           'import',
           'hssv_d11',
           activeKy.maKy,
-          mode === 'replace_units'
-            ? 'Import D11a-TS (thay thế theo đơn vị)'
-            : 'Import D11a-TS (gộp & cập nhật)'
+          `${
+            mode === 'replace_units'
+              ? 'Import D11a-TS (thay thế theo đơn vị)'
+              : 'Import D11a-TS (gộp & cập nhật)'
+          }${options?.includeLockedUnits ? ' — ghi đè cả ĐV đã khóa' : ''}`
         ),
       }));
       return count;
@@ -2986,13 +2993,17 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const applyStandardC12 = useCallback(
-    (byUnit: Map<string, C12ImportInput[]>) => {
+    (
+      byUnit: Map<string, C12ImportInput[]>,
+      options?: { includeLockedUnits?: boolean }
+    ) => {
       if (currentUser?.role !== 'admin' || activeKy.trangThai === 'locked') return 0;
       let count = 0;
       setState((prev) => ({
         ...prev,
         donViKys: prev.donViKys.map((d) => {
           if (d.ky.id !== activeKy.id) return d;
+          if (d.trangThai === 'locked' && !(options?.includeLockedUnits ?? true)) return d;
           const rows = byUnit.get(d.maDonVi);
           if (!rows) return d;
           count += rows.length;
@@ -3004,7 +3015,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
             c12Imports: Array.from(merged.values()),
           };
         }),
-        auditLogs: pushLog(prev, 'import', 'hssv_c12_import', activeKy.maKy, 'Import số dư C12-TS'),
+        auditLogs: pushLog(
+          prev,
+          'import',
+          'hssv_c12_import',
+          activeKy.maKy,
+          `Import số dư C12-TS${options?.includeLockedUnits === false ? ' (bỏ qua ĐV đã khóa)' : ''}`
+        ),
       }));
       return count;
     },

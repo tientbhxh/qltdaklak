@@ -334,20 +334,21 @@ describe('standard-importers validated workflows', () => {
       ['AL0001Z', '', '2025.01.000001', 1000000], // unchanged (old code only)
       ['', '6001326842SN6624169', '2025.02.000002', 2500000], // changed (new code only)
       ['AL0001Z', '6001326842SN6624169', '2025.04.000004', 750000], // new (both codes)
-      ['LOCK01', '6001326842SN7777777', '2025.01.000009', 111000], // locked unit -> skipped
+      ['LOCK01', '6001326842SN7777777', '2025.01.000009', 111000], // locked unit -> warning, kept in data for Admin opt-in
     ]);
 
     const res = await importStandardD11Validated(d11Buf, donVis, '.', existingUnits);
     expect(res.fileError).toBeUndefined();
-    expect(res.validRowCount).toBe(3);
+    expect(res.validRowCount).toBe(4);
     expect(res.d11DiffSummary).toEqual({
       newCount: 1,
       unchangedCount: 1,
-      changedCount: 1,
+      changedCount: 2,
       onlyExistingCount: 1,
       lockedSkippedUnits: [{ maDonVi: 'LOCK01', tenDonVi: 'Trường Đã Khóa', rowCount: 1 }],
     });
-    expect(res.data.has('LOCK01')).toBe(false);
+    expect(res.data.has('LOCK01')).toBe(true);
+    expect(res.previewRows.find((p) => p.cells.maDonVi === 'LOCK01')?.status).toBe('warning');
 
     const incoming = res.data.get('AL0001Z')!;
     const merged = mergeD11RecordsForUnit(existingUnits[0]!.d11Records, incoming, 'merge');
@@ -589,8 +590,9 @@ describe('standard-importers validated workflows', () => {
     );
 
     expect(res.fileError).toBeUndefined();
-    expect(res.validRowCount).toBe(3); // AL0001Z dot 1, AL0001Z dot 2, BD0002B dot 3
-    expect(res.data.has('LOCK01')).toBe(false);
+    expect(res.validRowCount).toBe(4); // AL0001Z dot 1, AL0001Z dot 2, BD0002B dot 3, LOCK01 dot 1
+    expect(res.data.has('LOCK01')).toBe(true);
+    expect(res.previewRows.find((p) => p.cells.maDonVi === 'LOCK01')?.status).toBe('warning');
 
     const alRows = res.data.get('AL0001Z')!;
     expect(alRows).toHaveLength(2);
@@ -617,7 +619,7 @@ describe('standard-importers validated workflows', () => {
     });
 
     expect(res.d11DiffSummary).toEqual({
-      newCount: 2, // AL0001Z dot 2 + BD0002B dot 3
+      newCount: 3, // AL0001Z dot 2 + BD0002B dot 3 + LOCK01 dot 1
       unchangedCount: 0,
       changedCount: 1, // AL0001Z dot 1
       onlyExistingCount: 1, // AL0001Z dot 9
