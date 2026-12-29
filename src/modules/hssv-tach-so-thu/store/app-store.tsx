@@ -288,6 +288,11 @@ interface AppStoreContextValue {
   ) => void;
   toggleD11ChiTheoD11: (maDonVi: string, dotKey: string, useD11: boolean) => void;
   transitionUnitStatus: (maDonVi: string, nextStatus: WorkflowStatus, reason?: string) => void;
+  bulkTransitionUnitStatus: (
+    maDonVis: ReadonlyArray<string>,
+    nextStatus: 'draft' | 'locked',
+    reason?: string
+  ) => number;
 
   // Imports & Backup
   applyLegacyImport: (res: LegacyImportResult) => void;
@@ -2884,6 +2889,56 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [currentUser, canEditUnit, activeKy.id, activeKy.trangThai]
   );
 
+  const bulkTransitionUnitStatus = useCallback(
+    (
+      maDonVis: ReadonlyArray<string>,
+      nextStatus: 'draft' | 'locked',
+      reason?: string
+    ): number => {
+      if (currentUser?.role !== 'admin') return 0;
+      if (activeKy.trangThai === 'locked') return 0;
+
+      const targetSet = new Set(maDonVis);
+      if (targetSet.size === 0) return 0;
+
+      const changedCodes = stateRef.current.donViKys
+        .filter(
+          (d) =>
+            d.ky.id === activeKy.id &&
+            targetSet.has(d.maDonVi) &&
+            d.trangThai !== nextStatus
+        )
+        .map((d) => d.maDonVi);
+
+      if (changedCodes.length === 0) return 0;
+
+      const changedSet = new Set(changedCodes);
+      const action = nextStatus === 'locked' ? 'lock' : 'unlock';
+      const entityId =
+        changedCodes.length <= 5
+          ? changedCodes.join(', ')
+          : `${changedCodes.length} đơn vị`;
+      const logReason =
+        reason ??
+        (nextStatus === 'locked'
+          ? `Admin chốt khóa hàng loạt (${changedCodes.length} đơn vị)`
+          : `Admin mở khóa hàng loạt (${changedCodes.length} đơn vị)`);
+
+      setState((prev) => ({
+        ...prev,
+        donViKys: prev.donViKys.map((d) =>
+          d.ky.id === activeKy.id && changedSet.has(d.maDonVi)
+            ? { ...d, trangThai: nextStatus }
+            : d
+        ),
+        auditLogs: pushLog(prev, action, 'hssv_don_vi_ky', entityId, logReason),
+      }));
+
+      return changedCodes.length;
+    },
+    [currentUser, activeKy.id, activeKy.trangThai]
+  );
+
   const applyLegacyImport = useCallback(
     (res: LegacyImportResult) => {
       if (currentUser?.role !== 'admin') return;
@@ -3437,6 +3492,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     updateD11Annotation,
     toggleD11ChiTheoD11,
     transitionUnitStatus,
+    bulkTransitionUnitStatus,
     applyLegacyImport,
     applyStandardSlNamTruoc,
     syncSlNamTruocFromSourceKy,

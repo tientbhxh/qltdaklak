@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Lock, Search, Unlock, X } from 'lucide-react';
 import { formatCurrency } from '@core/math/decimal';
+import { useConfirm } from '@core/ui/ConfirmDialog';
 import { summarizeD11ExplainedDiff } from '../engine/d11-reconcile';
 import { useAppStore } from '../store/app-store';
 
@@ -15,8 +16,26 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
-  const { state, currentUser, unitSummaries, canEditUnit } = useAppStore();
+  const {
+    state,
+    currentUser,
+    activeKy,
+    unitSummaries,
+    canEditUnit,
+    bulkTransitionUnitStatus,
+  } = useAppStore();
+  const { askConfirm } = useConfirm();
   const sep = state.settings.thousandSeparator;
+  const canBulkManage = currentUser?.role === 'admin' && activeKy.trangThai !== 'locked';
+
+  const [selectedCodes, setSelectedCodes] = useState<Set<string>>(() => new Set());
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
+  const headerCheckboxRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSelectedCodes(new Set());
+    setBulkNotice(null);
+  }, [activeKy.id]);
 
   const d11Reasons = useMemo(
     () => state.reasonConfigs.filter((r) => r.category === 'chenh_lech_d11' && r.isActive),
@@ -76,6 +95,92 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
       return true;
     });
   }, [unitSummaries, query, filterCq, filterStatus, onlyDiff]);
+
+  const filteredCodes = useMemo(() => filtered.map((u) => u.maDonVi), [filtered]);
+  const selectedInFilteredCount = useMemo(
+    () => filteredCodes.filter((c) => selectedCodes.has(c)).length,
+    [filteredCodes, selectedCodes]
+  );
+  const allFilteredSelected =
+    filteredCodes.length > 0 && selectedInFilteredCount === filteredCodes.length;
+  const someFilteredSelected = selectedInFilteredCount > 0 && !allFilteredSelected;
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const { lockableCodes, unlockableCodes } = useMemo(() => {
+    const lockable: string[] = [];
+    const unlockable: string[] = [];
+    for (const u of unitSummaries) {
+      if (!selectedCodes.has(u.maDonVi)) continue;
+      if (u.trangThai === 'locked') {
+        unlockable.push(u.maDonVi);
+      } else {
+        lockable.push(u.maDonVi);
+      }
+    }
+    return { lockableCodes: lockable, unlockableCodes: unlockable };
+  }, [unitSummaries, selectedCodes]);
+
+  const toggleSelectOne = (maDonVi: string) => {
+    setSelectedCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(maDonVi)) next.delete(maDonVi);
+      else next.add(maDonVi);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedCodes((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const c of filteredCodes) next.delete(c);
+      } else {
+        for (const c of filteredCodes) next.add(c);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkLock = () => {
+    if (lockableCodes.length === 0) return;
+    askConfirm(
+      {
+        title: 'Chốt khóa hàng loạt',
+        message: `Xác nhận chốt khóa ${lockableCodes.length} đơn vị đã chọn? Sau khi chốt khóa, chuyên quản sẽ không thể chỉnh sửa dữ liệu các đơn vị này cho đến khi Admin mở khóa.`,
+        confirmText: `Chốt khóa (${lockableCodes.length})`,
+        tone: 'primary',
+      },
+      () => {
+        const count = bulkTransitionUnitStatus(lockableCodes, 'locked');
+        setSelectedCodes(new Set());
+        if (count > 0) setBulkNotice(`Đã chốt khóa ${count} đơn vị.`);
+      }
+    );
+  };
+
+  const handleBulkUnlock = () => {
+    if (unlockableCodes.length === 0) return;
+    askConfirm(
+      {
+        title: 'Mở khóa hàng loạt',
+        message: `Xác nhận mở khóa ${unlockableCodes.length} đơn vị đã chọn về trạng thái Đang rà soát? Chuyên quản phụ trách sẽ có thể chỉnh sửa lại số liệu các đơn vị này.`,
+        confirmText: `Mở khóa (${unlockableCodes.length})`,
+        tone: 'danger',
+      },
+      () => {
+        const count = bulkTransitionUnitStatus(unlockableCodes, 'draft');
+        setSelectedCodes(new Set());
+        if (count > 0) {
+          setBulkNotice(`Đã mở khóa ${count} đơn vị về trạng thái Đang rà soát.`);
+        }
+      }
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -137,11 +242,75 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
         </label>
       </div>
 
+      {/* Thông báo kết quả thao tác hàng loạt */}
+      {bulkNotice && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-800">
+          <span>{bulkNotice}</span>
+          <button
+            type="button"
+            onClick={() => setBulkNotice(null)}
+            className="rounded p-1 text-emerald-700 hover:bg-emerald-100"
+            title="Đóng thông báo"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Thanh thao tác hàng loạt cho Admin */}
+      {canBulkManage && selectedCodes.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 shadow-sm">
+          <div className="text-xs font-semibold text-sky-900">
+            Đã chọn <span className="font-bold text-sky-700">{selectedCodes.size}</span> đơn vị
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={lockableCodes.length === 0}
+              onClick={handleBulkLock}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Chốt khóa ({lockableCodes.length})
+            </button>
+            <button
+              type="button"
+              disabled={unlockableCodes.length === 0}
+              onClick={handleBulkUnlock}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              Mở khóa ({unlockableCodes.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedCodes(new Set())}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <X className="h-3.5 w-3.5" />
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bảng đơn vị */}
       <div className="max-h-[calc(100vh-235px)] min-h-[360px] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
         <table className="sticky-report-table w-full text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              {canBulkManage && (
+                <th className="w-10 p-3 text-center">
+                  <input
+                    ref={headerCheckboxRef}
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    title="Chọn / bỏ chọn tất cả đơn vị đang hiển thị"
+                    className="h-4 w-4 cursor-pointer rounded text-sky-700"
+                  />
+                </th>
+              )}
               <th className="p-3">Mã ĐV cũ</th>
               <th className="p-3">Mã ĐV mới</th>
               <th className="p-3">Tên đơn vị</th>
@@ -167,11 +336,26 @@ export function UnitListPage({ onOpenUnit }: UnitListPageProps) {
               const d11Total = u.d11Reconcile.tongThuLaoTinhToan - u.d11Reconcile.tongThuLaoD11;
               const d11Diff = d11DiffByUnit.get(u.maDonVi);
 
+              const isSelected = selectedCodes.has(u.maDonVi);
+
               return (
                 <tr
                   key={u.maDonVi}
-                  className="border-b border-slate-100 transition hover:bg-sky-50/30"
+                  className={`border-b border-slate-100 transition hover:bg-sky-50/30 ${
+                    canBulkManage && isSelected ? 'bg-sky-50/50' : ''
+                  }`}
                 >
+                  {canBulkManage && (
+                    <td className="w-10 p-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(u.maDonVi)}
+                        aria-label={`Chọn đơn vị ${u.maDonVi}`}
+                        className="h-4 w-4 cursor-pointer rounded text-sky-700"
+                      />
+                    </td>
+                  )}
                   <td className="p-3 font-mono font-bold text-sky-800">{u.maDonVi}</td>
                   <td className="p-3 font-mono text-slate-700">{u.maDonViMoi || '—'}</td>
                   <td className="p-3 font-medium text-slate-900">{u.tenDonVi}</td>
