@@ -442,63 +442,109 @@ function buildThuLaoSection(
   pageBreakBefore: boolean
 ): Content[] {
   const y1 = ky.namHienTai;
-  const t = bundle.thuLao.totals;
+  const { chiRates, thuHoiRates, rows: tlRows, totals: t } = bundle.thuLao;
+  const hasSubRates = chiRates.length > 0 || thuHoiRates.length > 0;
+  const topRowSpan = hasSubRates ? 3 : 2;
+  const subRowSpan = hasSubRates ? 2 : 1;
+  const chiCols = 3 + chiRates.length * 3;
+  const thuHoiCols = 2 + thuHoiRates.length * 2;
+  const numericColCount = chiCols + thuHoiCols + 3;
+  const totalCols = 3 + numericColCount + 1;
 
-  const headerRows: TableCell[][] = [
-    [
-      th('STT', { rowSpan: 2 }),
-      th('Mã ĐV', { rowSpan: 2 }),
-      th('Tên đơn vị', { rowSpan: 2 }),
-      th('Tổng số thẻ', { rowSpan: 2 }),
-      th(`Thực thu năm ${y1}`, { rowSpan: 2 }),
-      th('HSD dưới 06 tháng', { colSpan: 2 }),
-      {},
-      th('HSD 06 đến < 12 tháng', { colSpan: 2 }),
-      {},
-      th('HSD từ 12 tháng trở lên', { colSpan: 2 }),
-      {},
-      th('ĐC thù lao (≥ 12T)', { rowSpan: 2 }),
-      th(`Thù lao phải chi ${y1}`, { rowSpan: 2 }),
-      th('Đã chi', { rowSpan: 2 }),
-      th('Còn phải chi', { rowSpan: 2 }),
-      th('Ghi chú', { rowSpan: 2 }),
-    ],
-    [
-      {},
-      {},
-      {},
-      {},
-      {},
-      th('Số thẻ'),
-      th('Thực thu'),
-      th('Số thẻ'),
-      th('Thực thu'),
-      th('Số thẻ'),
-      th('Thực thu'),
-      {},
-      {},
-      {},
-      {},
-      {},
-    ],
-    ['A', 'B', 'C', '1=3+5+7', '2=4+6+8', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12=10-11', '13'].map(
-      codeTh
-    ),
+  const topRow: TableCell[] = [
+    th('STT', { rowSpan: topRowSpan }),
+    th('Mã ĐV', { rowSpan: topRowSpan }),
+    th('Tên đơn vị', { rowSpan: topRowSpan }),
+    th('Phần chi thù lao', { colSpan: chiCols }),
+    ...Array.from({ length: chiCols - 1 }, () => ({})),
+    th('Phần thu hồi thù lao', { colSpan: thuHoiCols, fillColor: '#ffe4e6' }),
+    ...Array.from({ length: thuHoiCols - 1 }, () => ({})),
+    th(`Phải chi ${y1}`, { rowSpan: topRowSpan }),
+    th('Đã chi', { rowSpan: topRowSpan }),
+    th('Còn phải chi', { rowSpan: topRowSpan }),
+    th('Ghi chú', { rowSpan: topRowSpan }),
   ];
 
-  const dataRows: TableCell[][] = bundle.thuLao.rows.map((r) => [
+  const midRow: TableCell[] = [
+    {},
+    {},
+    {},
+    th('Tổng số thẻ', { rowSpan: subRowSpan }),
+    th('Tổng tiền thu', { rowSpan: subRowSpan }),
+    th('Tổng chi TL', { rowSpan: subRowSpan }),
+    ...chiRates.flatMap((rate) => [
+      th(`Tỷ lệ ${rate.label}`, { colSpan: 3 }),
+      {},
+      {},
+    ]),
+    th('Tổng hoàn trả', { rowSpan: subRowSpan, fillColor: '#fff1f2' }),
+    th('Tổng thu hồi TL', { rowSpan: subRowSpan, fillColor: '#fff1f2' }),
+    ...thuHoiRates.flatMap((rate) => [
+      th(`Tỷ lệ ${rate.label}`, { colSpan: 2, fillColor: '#fff1f2' }),
+      {},
+    ]),
+    {},
+    {},
+    {},
+    {},
+  ];
+
+  const subRow: TableCell[] = [
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    ...chiRates.flatMap(() => [th('Số thẻ'), th('Số thu'), th('Chi TL')]),
+    {},
+    {},
+    ...thuHoiRates.flatMap(() => [
+      th('Hoàn trả', { fillColor: '#fff1f2' }),
+      th('Thu hồi TL', { fillColor: '#fff1f2' }),
+    ]),
+    {},
+    {},
+    {},
+    {},
+  ];
+
+  const codeRow = [
+    'A',
+    'B',
+    'C',
+    ...Array.from({ length: numericColCount }, (_, i) => String(i + 1)),
+    String(numericColCount + 1),
+  ].map(codeTh);
+
+  const headerRows: TableCell[][] = hasSubRates
+    ? [topRow, midRow, subRow, codeRow]
+    : [topRow, midRow, codeRow];
+
+  const dataRows: TableCell[][] = tlRows.map((r) => [
     td(r.stt, 'center'),
     td(r.maDonViMoi ?? '', 'center'),
     td(r.tenDonVi, 'left'),
     td(fmt(r.tongSoThe, settings), 'right', true),
-    td(fmt(r.tongThucThu, settings), 'right', true),
-    td(fmt(r.duoi6The, settings), 'right'),
-    td(fmt(r.duoi6Tien, settings), 'right'),
-    td(fmt(r.tu6Den11The, settings), 'right'),
-    td(fmt(r.tu6Den11Tien, settings), 'right'),
-    td(fmt(r.tu12The, settings), 'right'),
-    td(fmt(r.tu12Tien, settings), 'right'),
-    td(fmt(r.dieuChinh12Thang, settings), 'right'),
+    td(fmt(r.tongTienThu, settings), 'right', true),
+    td(fmt(r.tongChiThuLao, settings), 'right', true),
+    ...chiRates.flatMap((rate) => {
+      const c = r.chiByRate[rate.key];
+      return [
+        td(fmt(c?.soThe ?? 0, settings), 'right'),
+        td(fmt(c?.soTienThu ?? 0, settings), 'right'),
+        td(fmt(c?.soChiThuLao ?? 0, settings), 'right'),
+      ];
+    }),
+    td(fmt(r.tongTienHoanTra, settings), 'right', true),
+    td(fmt(r.tongThuHoiThuLao, settings), 'right', true),
+    ...thuHoiRates.flatMap((rate) => {
+      const c = r.thuHoiByRate[rate.key];
+      return [
+        td(fmt(c?.soTienHoanTra ?? 0, settings), 'right'),
+        td(fmt(c?.soThuHoiThuLao ?? 0, settings), 'right'),
+      ];
+    }),
     td(fmt(r.phaiChi, settings), 'right', true),
     td(fmt(r.daChi, settings), 'right'),
     td(fmt(r.conPhaiChi, settings), 'right', true),
@@ -510,27 +556,47 @@ function buildThuLaoSection(
     {},
     {},
     td(fmt(t.tongSoThe, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.tongThucThu, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.duoi6The, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.duoi6Tien, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.tu6Den11The, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.tu6Den11Tien, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.tu12The, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.tu12Tien, settings), 'right', true, '#f1f5f9'),
-    td(fmt(t.dieuChinh12Thang, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongTienThu, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongChiThuLao, settings), 'right', true, '#f1f5f9'),
+    ...chiRates.flatMap((rate) => {
+      const c = t.chiByRate[rate.key];
+      return [
+        td(fmt(c?.soThe ?? 0, settings), 'right', true, '#f1f5f9'),
+        td(fmt(c?.soTienThu ?? 0, settings), 'right', true, '#f1f5f9'),
+        td(fmt(c?.soChiThuLao ?? 0, settings), 'right', true, '#f1f5f9'),
+      ];
+    }),
+    td(fmt(t.tongTienHoanTra, settings), 'right', true, '#f1f5f9'),
+    td(fmt(t.tongThuHoiThuLao, settings), 'right', true, '#f1f5f9'),
+    ...thuHoiRates.flatMap((rate) => {
+      const c = t.thuHoiByRate[rate.key];
+      return [
+        td(fmt(c?.soTienHoanTra ?? 0, settings), 'right', true, '#f1f5f9'),
+        td(fmt(c?.soThuHoiThuLao ?? 0, settings), 'right', true, '#f1f5f9'),
+      ];
+    }),
     td(fmt(t.phaiChi, settings), 'right', true, '#f1f5f9'),
     td(fmt(t.daChi, settings), 'right', true, '#f1f5f9'),
     td(fmt(t.conPhaiChi, settings), 'right', true, '#f1f5f9'),
     td('', 'left', true, '#f1f5f9'),
   ];
 
+  const fontSize = totalCols > 24 ? 4.5 : totalCols > 18 ? 5 : 5.8;
+  const widths: Array<number | string> = [
+    15,
+    34,
+    '*',
+    ...Array.from({ length: numericColCount }, () => 'auto'),
+    36,
+  ];
+
   const tableBlock: ContentTable = {
     layout: TABLE_LAYOUT,
-    fontSize: 6.5,
+    fontSize,
     table: {
-      headerRows: 3,
+      headerRows: headerRows.length,
       dontBreakRows: true,
-      widths: [18, 42, '*', 36, 48, 32, 46, 32, 46, 32, 46, 42, 48, 46, 48, 48],
+      widths,
       body: [...headerRows, ...dataRows, totalRow],
     },
   };

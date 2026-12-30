@@ -365,7 +365,7 @@ function addCsskbdSheet(
 }
 
 /**
- * Mẫu 3: 3. Mau Thu lao.xlsx (16 cột A..P, cột 9 mặc định = 0)
+ * Mẫu 3: Bảng tổng hợp chi thù lao (cấu trúc động 2 phần: Chi thù lao & Thu hồi thù lao)
  */
 function addThuLaoSheet(
   wb: ExcelJS.Workbook,
@@ -375,7 +375,15 @@ function addThuLaoSheet(
   numFmt: string
 ): void {
   const ws = wb.addWorksheet('THULAO');
-  const totalCols = 16;
+  const { chiRates, thuHoiRates, rows: tlRows, totals: t } = bundle.thuLao;
+  const hasSubRates = chiRates.length > 0 || thuHoiRates.length > 0;
+  const chiStartCol = 4;
+  const chiCols = 3 + chiRates.length * 3;
+  const thuHoiStartCol = chiStartCol + chiCols;
+  const thuHoiCols = 2 + thuHoiRates.length * 2;
+  const summaryStartCol = thuHoiStartCol + thuHoiCols;
+  const totalCols = summaryStartCol + 3; // + Phải chi, Đã chi, Còn phải chi, Ghi chú
+
   const y1 = ky.namHienTai;
   addAgencyHeader(
     ws,
@@ -384,59 +392,104 @@ function addThuLaoSheet(
     totalCols
   );
 
-  ws.getCell('A6').value = 'STT';
-  ws.getCell('B6').value = 'Mã đơn vị';
-  ws.getCell('C6').value = 'Tên đơn vị';
-  ws.getCell('D6').value = 'Tổng số thẻ';
-  ws.getCell('E6').value = `Số tiền thực thu năm ${y1}`;
-  ws.getCell('F6').value = 'HSD dưới 06 tháng';
-  ws.getCell('H6').value = 'HSD từ 06 tháng đến dưới 12 tháng';
-  ws.getCell('J6').value = 'HSD từ 12 tháng trở lên';
-  ws.getCell('L6').value =
-    'Điều chỉnh thù lao (Đối với trường hợp đóng liên tục từ 12 tháng trở lên)';
-  ws.getCell('M6').value = `Thù lao phải chi năm ${y1}`;
-  ws.getCell('N6').value = 'Thù lao đã chi';
-  ws.getCell('O6').value = 'Thù lao còn phải chi';
-  ws.getCell('P6').value = 'Ghi chú';
+  const topRow = 6;
+  const midRow = 7;
+  const subRow = 8;
+  const lastHeaderRow = hasSubRates ? subRow : midRow;
+  const codeRowIdx = lastHeaderRow + 1;
+  const dataStartIdx = codeRowIdx + 1;
 
-  ws.getCell('F7').value = 'Số thẻ';
-  ws.getCell('G7').value = 'Số tiền thực thu';
-  ws.getCell('H7').value = 'Số thẻ';
-  ws.getCell('I7').value = 'Số tiền thực thu';
-  ws.getCell('J7').value = 'Số thẻ';
-  ws.getCell('K7').value = 'Số tiền thực thu';
+  // Tầng 1
+  ws.getCell(topRow, 1).value = 'STT';
+  ws.getCell(topRow, 2).value = 'Mã đơn vị';
+  ws.getCell(topRow, 3).value = 'Tên đơn vị';
+  ws.getCell(topRow, chiStartCol).value = 'Phần chi thù lao';
+  ws.getCell(topRow, thuHoiStartCol).value = 'Phần thu hồi thù lao';
+  ws.getCell(topRow, summaryStartCol).value = `Thù lao phải chi năm ${y1}`;
+  ws.getCell(topRow, summaryStartCol + 1).value = 'Thù lao đã chi';
+  ws.getCell(topRow, summaryStartCol + 2).value = 'Thù lao còn phải chi';
+  ws.getCell(topRow, summaryStartCol + 3).value = 'Ghi chú';
 
-  [
-    'A6:A7', 'B6:B7', 'C6:C7', 'D6:D7', 'E6:E7',
-    'F6:G6', 'H6:I6', 'J6:K6',
-    'L6:L7', 'M6:M7', 'N6:N7', 'O6:O7', 'P6:P7',
-  ].forEach((r) => ws.mergeCells(r));
+  ws.mergeCells(topRow, 1, lastHeaderRow, 1);
+  ws.mergeCells(topRow, 2, lastHeaderRow, 2);
+  ws.mergeCells(topRow, 3, lastHeaderRow, 3);
+  ws.mergeCells(topRow, chiStartCol, topRow, chiStartCol + chiCols - 1);
+  ws.mergeCells(topRow, thuHoiStartCol, topRow, thuHoiStartCol + thuHoiCols - 1);
+  ws.mergeCells(topRow, summaryStartCol, lastHeaderRow, summaryStartCol);
+  ws.mergeCells(topRow, summaryStartCol + 1, lastHeaderRow, summaryStartCol + 1);
+  ws.mergeCells(topRow, summaryStartCol + 2, lastHeaderRow, summaryStartCol + 2);
+  ws.mergeCells(topRow, summaryStartCol + 3, lastHeaderRow, summaryStartCol + 3);
 
-  ws.getRow(8).values = [
-    'A', 'B', 'C', '1=3+5+7', '2=4+6+8', '3', '4', '5', '6', '7', '8', '9',
-    '10=(4*2,1%)+(6*2,52%)+(8*2,8%)+9', '11', '12=10-11', '13',
+  // Tầng 2 + Tầng 3: Phần chi thù lao
+  ws.getCell(midRow, chiStartCol).value = 'Tổng số thẻ';
+  ws.getCell(midRow, chiStartCol + 1).value = 'Tổng số tiền thu';
+  ws.getCell(midRow, chiStartCol + 2).value = 'Tổng chi thù lao';
+  if (hasSubRates) {
+    ws.mergeCells(midRow, chiStartCol, subRow, chiStartCol);
+    ws.mergeCells(midRow, chiStartCol + 1, subRow, chiStartCol + 1);
+    ws.mergeCells(midRow, chiStartCol + 2, subRow, chiStartCol + 2);
+  }
+  let colCursor = chiStartCol + 3;
+  for (const rate of chiRates) {
+    ws.getCell(midRow, colCursor).value = `Tỷ lệ ${rate.label}`;
+    ws.mergeCells(midRow, colCursor, midRow, colCursor + 2);
+    ws.getCell(subRow, colCursor).value = 'Số thẻ';
+    ws.getCell(subRow, colCursor + 1).value = 'Số thu';
+    ws.getCell(subRow, colCursor + 2).value = 'Số chi thù lao';
+    colCursor += 3;
+  }
+
+  // Tầng 2 + Tầng 3: Phần thu hồi thù lao
+  ws.getCell(midRow, thuHoiStartCol).value = 'Tổng tiền hoàn trả';
+  ws.getCell(midRow, thuHoiStartCol + 1).value = 'Tổng thù lao thu hồi';
+  if (hasSubRates) {
+    ws.mergeCells(midRow, thuHoiStartCol, subRow, thuHoiStartCol);
+    ws.mergeCells(midRow, thuHoiStartCol + 1, subRow, thuHoiStartCol + 1);
+  }
+  colCursor = thuHoiStartCol + 2;
+  for (const rate of thuHoiRates) {
+    ws.getCell(midRow, colCursor).value = `Tỷ lệ ${rate.label}`;
+    ws.mergeCells(midRow, colCursor, midRow, colCursor + 1);
+    ws.getCell(subRow, colCursor).value = 'Tiền hoàn trả';
+    ws.getCell(subRow, colCursor + 1).value = 'Thù lao thu hồi';
+    colCursor += 2;
+  }
+
+  const numericColCount = chiCols + thuHoiCols + 3;
+  ws.getRow(codeRowIdx).values = [
+    'A',
+    'B',
+    'C',
+    ...Array.from({ length: numericColCount }, (_, i) => String(i + 1)),
+    String(numericColCount + 1),
   ];
 
-  styleHeaderCells(ws, 6, totalCols);
-  styleHeaderCells(ws, 7, totalCols);
-  styleHeaderCells(ws, 8, totalCols);
+  for (let rIdx = topRow; rIdx <= codeRowIdx; rIdx++) {
+    styleHeaderCells(ws, rIdx, totalCols);
+  }
 
-  const numCols = Array.from({ length: 12 }, (_, i) => i + 4);
-  bundle.thuLao.rows.forEach((r, idx) => {
-    const row = ws.getRow(9 + idx);
+  const numCols = Array.from({ length: numericColCount }, (_, i) => i + 4);
+  tlRows.forEach((r, idx) => {
+    const row = ws.getRow(dataStartIdx + idx);
+    const chiCells = chiRates.flatMap((rate) => {
+      const c = r.chiByRate[rate.key];
+      return [c?.soThe ?? 0, c?.soTienThu ?? 0, c?.soChiThuLao ?? 0];
+    });
+    const thuHoiCells = thuHoiRates.flatMap((rate) => {
+      const c = r.thuHoiByRate[rate.key];
+      return [c?.soTienHoanTra ?? 0, c?.soThuHoiThuLao ?? 0];
+    });
     row.values = [
       r.stt,
       r.maDonViMoi ?? '',
       r.tenDonVi,
       r.tongSoThe,
-      r.tongThucThu,
-      r.duoi6The,
-      r.duoi6Tien,
-      r.tu6Den11The,
-      r.tu6Den11Tien,
-      r.tu12The,
-      r.tu12Tien,
-      r.dieuChinh12Thang,
+      r.tongTienThu,
+      r.tongChiThuLao,
+      ...chiCells,
+      r.tongTienHoanTra,
+      r.tongThuHoiThuLao,
+      ...thuHoiCells,
       r.phaiChi,
       r.daChi,
       r.conPhaiChi,
@@ -445,22 +498,27 @@ function addThuLaoSheet(
     styleDataRow(row, totalCols, numCols, numFmt);
   });
 
-  const t = bundle.thuLao.totals;
-  const totIdx = 9 + bundle.thuLao.rows.length;
+  const totIdx = dataStartIdx + tlRows.length;
   const totRow = ws.getRow(totIdx);
+  const totChiCells = chiRates.flatMap((rate) => {
+    const c = t.chiByRate[rate.key];
+    return [c?.soThe ?? 0, c?.soTienThu ?? 0, c?.soChiThuLao ?? 0];
+  });
+  const totThuHoiCells = thuHoiRates.flatMap((rate) => {
+    const c = t.thuHoiByRate[rate.key];
+    return [c?.soTienHoanTra ?? 0, c?.soThuHoiThuLao ?? 0];
+  });
   totRow.values = [
     'Tổng cộng',
     '',
     '',
     t.tongSoThe,
-    t.tongThucThu,
-    t.duoi6The,
-    t.duoi6Tien,
-    t.tu6Den11The,
-    t.tu6Den11Tien,
-    t.tu12The,
-    t.tu12Tien,
-    t.dieuChinh12Thang,
+    t.tongTienThu,
+    t.tongChiThuLao,
+    ...totChiCells,
+    t.tongTienHoanTra,
+    t.tongThuHoiThuLao,
+    ...totThuHoiCells,
     t.phaiChi,
     t.daChi,
     t.conPhaiChi,
@@ -469,7 +527,7 @@ function addThuLaoSheet(
   ws.mergeCells(totIdx, 1, totIdx, 3);
   styleDataRow(totRow, totalCols, numCols, numFmt, true);
   ws.columns.forEach((col, i) => {
-    col.width = i === 2 ? 36 : i === 0 ? 7 : 17;
+    col.width = i === 2 ? 36 : i === 0 ? 7 : i === totalCols - 1 ? 26 : 16;
   });
 }
 

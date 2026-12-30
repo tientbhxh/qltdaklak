@@ -1,4 +1,4 @@
-import { sumExact } from '@core/math/decimal';
+import { formatCurrency, sumExact } from '@core/math/decimal';
 import { summarizeD11ExplainedDiff } from './d11-reconcile';
 import type { D11BatchReconcileItem, UnitSummaryResult } from '../types';
 
@@ -57,28 +57,65 @@ export interface CsskbdReportRow {
 }
 
 /**
- * Mẫu 3: 3. Mau Thu lao.xlsx (16 cột A -> P)
- * Cột 9 ("Điều chỉnh thù lao (Đối với trường hợp đóng liên tục từ 12 tháng trở lên)") mặc định = 0 trên mẫu biểu.
+ * Mẫu 3: Bảng tổng hợp chi thù lao (cấu trúc động chia làm 2 phần: Chi thù lao & Thu hồi thù lao)
  */
+export interface ThuLaoRateColumn {
+  key: string; // VD: "2.1", "2.52", "2.6", "2.8"
+  tyLe: number; // VD: 0.021, 0.0252, 0.026, 0.028
+  label: string; // VD: "2,1%", "2,52%", "2,6%", "2,8%"
+}
+
+export interface ThuLaoChiRateCell {
+  soThe: number;
+  soTienThu: number;
+  soChiThuLao: number;
+}
+
+export interface ThuLaoThuHoiRateCell {
+  soTienHoanTra: number;
+  soThuHoiThuLao: number;
+}
+
 export interface ThuLaoReportRow {
   stt: number;
   maDonVi: string;
   maDonViMoi?: string;
   tenDonVi: string;
   chuyenQuan?: string;
-  tongSoThe: number; // 1=3+5+7
-  tongThucThu: number; // 2=4+6+8
-  duoi6The: number; // 3
-  duoi6Tien: number; // 4
-  tu6Den11The: number; // 5
-  tu6Den11Tien: number; // 6
-  tu12The: number; // 7
-  tu12Tien: number; // 8
-  dieuChinh12Thang: number; // 9 (Mặc định = 0 trên mẫu biểu)
-  phaiChi: number; // 10
-  daChi: number; // 11
-  conPhaiChi: number; // 12=10-11
-  ghiChu: string; // 13
+  // Phần chi thù lao
+  tongSoThe: number;
+  tongTienThu: number;
+  tongChiThuLao: number;
+  chiByRate: Record<string, ThuLaoChiRateCell>;
+  // Phần thu hồi thù lao
+  tongTienHoanTra: number;
+  tongThuHoiThuLao: number;
+  thuHoiByRate: Record<string, ThuLaoThuHoiRateCell>;
+  // Quyết toán (khớp bảng đối chiếu)
+  phaiChi: number;
+  daChi: number;
+  conPhaiChi: number;
+  ghiChu: string;
+}
+
+export interface ThuLaoReportTotals {
+  tongSoThe: number;
+  tongTienThu: number;
+  tongChiThuLao: number;
+  chiByRate: Record<string, ThuLaoChiRateCell>;
+  tongTienHoanTra: number;
+  tongThuHoiThuLao: number;
+  thuHoiByRate: Record<string, ThuLaoThuHoiRateCell>;
+  phaiChi: number;
+  daChi: number;
+  conPhaiChi: number;
+}
+
+export interface ThuLaoReportBundle {
+  chiRates: ThuLaoRateColumn[];
+  thuHoiRates: ThuLaoRateColumn[];
+  rows: ThuLaoReportRow[];
+  totals: ThuLaoReportTotals;
 }
 
 export interface D11ReportRow extends D11BatchReconcileItem {
@@ -136,10 +173,7 @@ export interface FiveReportsBundle {
       'stt' | 'maDonVi' | 'maDonViMoi' | 'tenDonVi' | 'chuyenQuan' | 'cot7aSoThang' | 'cot15GhiChu'
     >;
   };
-  thuLao: {
-    rows: ThuLaoReportRow[];
-    totals: Omit<ThuLaoReportRow, 'stt' | 'maDonVi' | 'maDonViMoi' | 'tenDonVi' | 'chuyenQuan' | 'ghiChu'>;
-  };
+  thuLao: ThuLaoReportBundle;
   d11Reconcile: D11ReportRow[];
   c12Reconcile: C12ReportRow[];
   reviewStatusBySpecialist: {
@@ -149,6 +183,266 @@ export interface FiveReportsBundle {
 }
 
 const UNASSIGNED_SPECIALIST = '(Chưa phân công)';
+
+function toRateColumn(tyLe: number): ThuLaoRateColumn {
+  const pctNum = Number((tyLe * 100).toFixed(4));
+  const key = String(pctNum);
+  const label = `${key.replace('.', ',')}%`;
+  return { key, tyLe, label };
+}
+
+function formatSignedNumber(val: number): string {
+  const absStr = formatCurrency(Math.abs(val), '.');
+  return val >= 0 ? `+${absStr}` : `-${absStr}`;
+}
+
+export function buildThuLaoReport(units: ReadonlyArray<UnitSummaryResult>): ThuLaoReportBundle {
+  const chiRateMap = new Map<string, ThuLaoRateColumn>();
+  const thuHoiRateMap = new Map<string, ThuLaoRateColumn>();
+
+  interface RawUnitThuLao {
+    stt: number;
+    maDonVi: string;
+    maDonViMoi?: string;
+    tenDonVi: string;
+    chuyenQuan?: string;
+    chiMap: Map<string, ThuLaoChiRateCell>;
+    thuHoiMap: Map<string, ThuLaoThuHoiRateCell>;
+    phaiChi: number;
+    daChi: number;
+    conPhaiChi: number;
+    ghiChu: string;
+  }
+
+  const rawRows: RawUnitThuLao[] = units.map((u, idx) => {
+    const chiMap = new Map<string, ThuLaoChiRateCell>();
+    const thuHoiMap = new Map<string, ThuLaoThuHoiRateCell>();
+    const notes: string[] = [];
+
+    interface DotContrib {
+      kind: 'chi' | 'thuHoi';
+      rateKey: string;
+      absThuLao: number;
+    }
+    const dotContribs = new Map<string, DotContrib[]>();
+
+    // A. Các dòng phát sinh năm nay
+    for (const c of u.cums) {
+      for (const r of c.rows) {
+        const tienDt = r.tienDtGopY1 + r.tienDtGopY2;
+        if (
+          r.soThangTinhThuLao <= 0 ||
+          r.tyLeThuLao <= 0 ||
+          (r.thuLaoTinhToan === 0 && tienDt === 0)
+        ) {
+          continue;
+        }
+
+        const rate = toRateColumn(r.tyLeThuLao);
+        const isThuHoi = r.thuLaoTinhToan < 0 || (r.thuLaoTinhToan === 0 && tienDt < 0);
+        const dotKey = `${r.input.namPs}.${r.input.thangPs}.${r.input.dotPs}`;
+        const list = dotContribs.get(dotKey) ?? [];
+
+        if (!isThuHoi) {
+          chiRateMap.set(rate.key, rate);
+          const cell = chiMap.get(rate.key) ?? { soThe: 0, soTienThu: 0, soChiThuLao: 0 };
+          cell.soThe += r.input.soLuong;
+          cell.soTienThu += tienDt;
+          cell.soChiThuLao += r.thuLaoTinhToan;
+          chiMap.set(rate.key, cell);
+          list.push({ kind: 'chi', rateKey: rate.key, absThuLao: Math.abs(r.thuLaoTinhToan) });
+        } else {
+          thuHoiRateMap.set(rate.key, rate);
+          const cell = thuHoiMap.get(rate.key) ?? { soTienHoanTra: 0, soThuHoiThuLao: 0 };
+          cell.soTienHoanTra += -tienDt;
+          cell.soThuHoiThuLao += -r.thuLaoTinhToan;
+          thuHoiMap.set(rate.key, cell);
+          list.push({
+            kind: 'thuHoi',
+            rateKey: rate.key,
+            absThuLao: Math.abs(r.thuLaoTinhToan),
+          });
+        }
+
+        dotContribs.set(dotKey, list);
+      }
+    }
+
+    // B. Áp dụng số chốt D11
+    for (const item of u.d11Reconcile.items) {
+      if (item.status === 'only_on_d11') {
+        if (item.chiTheoD11 && item.thuLaoChot !== 0) {
+          notes.push(
+            `Đợt ${item.dotGocD11 ?? item.dotKey} chỉ trên D11 (chi theo D11: ${formatSignedNumber(item.thuLaoChot)})`
+          );
+        }
+        continue;
+      }
+
+      const delta = item.thuLaoChot - item.thuLaoTinhToan;
+      if (delta === 0) continue;
+
+      const contribs = dotContribs.get(item.dotKey);
+      if (contribs && contribs.length > 0) {
+        let best = contribs[0]!;
+        for (const c of contribs) {
+          if (c.absThuLao > best.absThuLao) best = c;
+        }
+        if (best.kind === 'chi') {
+          const cell = chiMap.get(best.rateKey);
+          if (cell) cell.soChiThuLao += delta;
+        } else {
+          const cell = thuHoiMap.get(best.rateKey);
+          if (cell) cell.soThuHoiThuLao -= delta;
+        }
+      } else {
+        notes.push(
+          `Đợt ${item.dotGocD11 ?? item.dotKey} chốt theo D11 (${formatSignedNumber(delta)})`
+        );
+      }
+    }
+
+    // C. Các dòng điều chỉnh có tính thù lao (cấp Đợt và cấp Tổng)
+    const adjCalcs = [
+      ...u.cums.map((c) => c.overrideCalc).filter((x): x is NonNullable<typeof x> => Boolean(x)),
+      ...(u.tongOverrideCalc ? [u.tongOverrideCalc] : []),
+    ];
+    for (const a of adjCalcs) {
+      if (
+        !a.tinhThuLaoApplied ||
+        a.tyLeThuLao <= 0 ||
+        (a.thuLaoTinhToan === 0 && a.soThuChiThuLao === 0)
+      ) {
+        continue;
+      }
+
+      const rate = toRateColumn(a.tyLeThuLao);
+      const isThuHoi =
+        a.isGiamHoanTra ||
+        a.thuLaoTinhToan < 0 ||
+        (a.thuLaoTinhToan === 0 && a.soThuChiThuLao < 0);
+
+      if (!isThuHoi) {
+        chiRateMap.set(rate.key, rate);
+        const adjSoThe =
+          Math.abs(a.input.soTheY1) >= Math.abs(a.input.soTheY2)
+            ? a.input.soTheY1
+            : a.input.soTheY2;
+        const cell = chiMap.get(rate.key) ?? { soThe: 0, soTienThu: 0, soChiThuLao: 0 };
+        cell.soThe += adjSoThe;
+        cell.soTienThu += a.soThuChiThuLao;
+        cell.soChiThuLao += a.thuLaoTinhToan;
+        chiMap.set(rate.key, cell);
+      } else {
+        thuHoiRateMap.set(rate.key, rate);
+        const cell = thuHoiMap.get(rate.key) ?? { soTienHoanTra: 0, soThuHoiThuLao: 0 };
+        cell.soTienHoanTra += -a.soThuChiThuLao;
+        cell.soThuHoiThuLao += -a.thuLaoTinhToan;
+        thuHoiMap.set(rate.key, cell);
+      }
+    }
+
+    // D. Điều chỉnh thù lao thủ công
+    if (u.thuLaoDieuChinh !== 0) {
+      notes.push(`Điều chỉnh thù lao thủ công: ${formatSignedNumber(u.thuLaoDieuChinh)}`);
+    }
+
+    return {
+      stt: idx + 1,
+      maDonVi: u.maDonVi,
+      maDonViMoi: u.maDonViMoi,
+      tenDonVi: u.tenDonVi,
+      chuyenQuan: u.chuyenQuanUsername,
+      chiMap,
+      thuHoiMap,
+      phaiChi: u.thuLaoPhaiChi,
+      daChi: u.thuLaoDaChi,
+      conPhaiChi: u.thuLaoConPhaiChi,
+      ghiChu: notes.join('; '),
+    };
+  });
+
+  const chiRates = Array.from(chiRateMap.values()).sort((a, b) => a.tyLe - b.tyLe);
+  const thuHoiRates = Array.from(thuHoiRateMap.values()).sort((a, b) => a.tyLe - b.tyLe);
+
+  const rows: ThuLaoReportRow[] = rawRows.map((raw) => {
+    const chiByRate: Record<string, ThuLaoChiRateCell> = {};
+    let tongSoThe = 0;
+    let tongTienThu = 0;
+    let tongChiThuLao = 0;
+    for (const r of chiRates) {
+      const c = raw.chiMap.get(r.key) ?? { soThe: 0, soTienThu: 0, soChiThuLao: 0 };
+      chiByRate[r.key] = c;
+      tongSoThe += c.soThe;
+      tongTienThu += c.soTienThu;
+      tongChiThuLao += c.soChiThuLao;
+    }
+
+    const thuHoiByRate: Record<string, ThuLaoThuHoiRateCell> = {};
+    let tongTienHoanTra = 0;
+    let tongThuHoiThuLao = 0;
+    for (const r of thuHoiRates) {
+      const c = raw.thuHoiMap.get(r.key) ?? { soTienHoanTra: 0, soThuHoiThuLao: 0 };
+      thuHoiByRate[r.key] = c;
+      tongTienHoanTra += c.soTienHoanTra;
+      tongThuHoiThuLao += c.soThuHoiThuLao;
+    }
+
+    return {
+      stt: raw.stt,
+      maDonVi: raw.maDonVi,
+      maDonViMoi: raw.maDonViMoi,
+      tenDonVi: raw.tenDonVi,
+      chuyenQuan: raw.chuyenQuan,
+      tongSoThe,
+      tongTienThu,
+      tongChiThuLao,
+      chiByRate,
+      tongTienHoanTra,
+      tongThuHoiThuLao,
+      thuHoiByRate,
+      phaiChi: raw.phaiChi,
+      daChi: raw.daChi,
+      conPhaiChi: raw.conPhaiChi,
+      ghiChu: raw.ghiChu,
+    };
+  });
+
+  const totalsChiByRate: Record<string, ThuLaoChiRateCell> = {};
+  for (const r of chiRates) {
+    totalsChiByRate[r.key] = {
+      soThe: sumExact(rows.map((row) => row.chiByRate[r.key]?.soThe ?? 0)),
+      soTienThu: sumExact(rows.map((row) => row.chiByRate[r.key]?.soTienThu ?? 0)),
+      soChiThuLao: sumExact(rows.map((row) => row.chiByRate[r.key]?.soChiThuLao ?? 0)),
+    };
+  }
+
+  const totalsThuHoiByRate: Record<string, ThuLaoThuHoiRateCell> = {};
+  for (const r of thuHoiRates) {
+    totalsThuHoiByRate[r.key] = {
+      soTienHoanTra: sumExact(rows.map((row) => row.thuHoiByRate[r.key]?.soTienHoanTra ?? 0)),
+      soThuHoiThuLao: sumExact(rows.map((row) => row.thuHoiByRate[r.key]?.soThuHoiThuLao ?? 0)),
+    };
+  }
+
+  return {
+    chiRates,
+    thuHoiRates,
+    rows,
+    totals: {
+      tongSoThe: sumExact(rows.map((row) => row.tongSoThe)),
+      tongTienThu: sumExact(rows.map((row) => row.tongTienThu)),
+      tongChiThuLao: sumExact(rows.map((row) => row.tongChiThuLao)),
+      chiByRate: totalsChiByRate,
+      tongTienHoanTra: sumExact(rows.map((row) => row.tongTienHoanTra)),
+      tongThuHoiThuLao: sumExact(rows.map((row) => row.tongThuHoiThuLao)),
+      thuHoiByRate: totalsThuHoiByRate,
+      phaiChi: sumExact(rows.map((row) => row.phaiChi)),
+      daChi: sumExact(rows.map((row) => row.daChi)),
+      conPhaiChi: sumExact(rows.map((row) => row.conPhaiChi)),
+    },
+  };
+}
 
 /**
  * Sinh trọn bộ Báo cáo đầu ra chuẩn của Module 1 từ danh sách kết quả các đơn vị.
@@ -206,30 +500,7 @@ export function buildFiveReports(
     cot15GhiChu: u.csskbdGhiChu ?? '',
   }));
 
-  const thuLaoRows: ThuLaoReportRow[] = units.map((u, idx) => ({
-    stt: idx + 1,
-    maDonVi: u.maDonVi,
-    maDonViMoi: u.maDonViMoi,
-    tenDonVi: u.tenDonVi,
-    chuyenQuan: u.chuyenQuanUsername,
-    tongSoThe:
-      u.thuLaoKhungDuoi6.soThe + u.thuLaoKhung6Den11.soThe + u.thuLaoKhungTu12.soThe,
-    tongThucThu:
-      u.thuLaoKhungDuoi6.tienThucThu +
-      u.thuLaoKhung6Den11.tienThucThu +
-      u.thuLaoKhungTu12.tienThucThu,
-    duoi6The: u.thuLaoKhungDuoi6.soThe,
-    duoi6Tien: u.thuLaoKhungDuoi6.tienThucThu,
-    tu6Den11The: u.thuLaoKhung6Den11.soThe,
-    tu6Den11Tien: u.thuLaoKhung6Den11.tienThucThu,
-    tu12The: u.thuLaoKhungTu12.soThe,
-    tu12Tien: u.thuLaoKhungTu12.tienThucThu,
-    dieuChinh12Thang: 0, // Cột 9 mặc định = 0 trên mẫu biểu
-    phaiChi: u.thuLaoPhaiChi,
-    daChi: u.thuLaoDaChi,
-    conPhaiChi: u.thuLaoConPhaiChi,
-    ghiChu: '',
-  }));
+  const thuLao = buildThuLaoReport(units);
 
   const d11Reconcile: D11ReportRow[] = [];
   for (const u of units) {
@@ -388,23 +659,7 @@ export function buildFiveReports(
         cot14ConPhaiTrich: sumExact(csskbdRows.map((r) => r.cot14ConPhaiTrich)),
       },
     },
-    thuLao: {
-      rows: thuLaoRows,
-      totals: {
-        tongSoThe: sumExact(thuLaoRows.map((r) => r.tongSoThe)),
-        tongThucThu: sumExact(thuLaoRows.map((r) => r.tongThucThu)),
-        duoi6The: sumExact(thuLaoRows.map((r) => r.duoi6The)),
-        duoi6Tien: sumExact(thuLaoRows.map((r) => r.duoi6Tien)),
-        tu6Den11The: sumExact(thuLaoRows.map((r) => r.tu6Den11The)),
-        tu6Den11Tien: sumExact(thuLaoRows.map((r) => r.tu6Den11Tien)),
-        tu12The: sumExact(thuLaoRows.map((r) => r.tu12The)),
-        tu12Tien: sumExact(thuLaoRows.map((r) => r.tu12Tien)),
-        dieuChinh12Thang: 0,
-        phaiChi: sumExact(thuLaoRows.map((r) => r.phaiChi)),
-        daChi: sumExact(thuLaoRows.map((r) => r.daChi)),
-        conPhaiChi: sumExact(thuLaoRows.map((r) => r.conPhaiChi)),
-      },
-    },
+    thuLao,
     d11Reconcile,
     c12Reconcile,
     reviewStatusBySpecialist: {

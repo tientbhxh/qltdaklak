@@ -35,6 +35,7 @@ import { reconcileC12AtMonth } from '../engine/c12-reconcile';
 import { exportD11TongHopExcel } from '../io/d11-summary-exporter';
 import { calculateAdjustment, resolveAdjustmentDefaultFlags } from '../engine/cum-calc';
 import { summarizeD11ExplainedDiff } from '../engine/d11-reconcile';
+import { buildThuLaoReport } from '../engine/reports';
 import { partitionMucDongsByKy } from '../engine/muc-dong';
 import {
   formatThuLaoPercent,
@@ -2906,14 +2907,20 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
         });
 
         const colSpanD11 = 9;
-        const tongTheTl =
-          summary.thuLaoKhungDuoi6.soThe +
-          summary.thuLaoKhung6Den11.soThe +
-          summary.thuLaoKhungTu12.soThe;
-        const tongThuTl =
-          summary.thuLaoKhungDuoi6.tienThucThu +
-          summary.thuLaoKhung6Den11.tienThucThu +
-          summary.thuLaoKhungTu12.tienThucThu;
+        const unitThuLaoReport = buildThuLaoReport([summary]);
+        const { chiRates, thuHoiRates } = unitThuLaoReport;
+        const tlRow = unitThuLaoReport.rows[0]!;
+        const hasSubRates = chiRates.length > 0 || thuHoiRates.length > 0;
+        const topRowSpan = hasSubRates ? 3 : 2;
+        const subRowSpan = hasSubRates ? 2 : 1;
+        const chiColSpan = 3 + chiRates.length * 3;
+        const thuHoiColSpan = 2 + thuHoiRates.length * 2;
+        const numericColCount = chiColSpan + thuHoiColSpan + 3;
+        const colCodes = [
+          'B',
+          'C',
+          ...Array.from({ length: numericColCount }, (_, i) => String(i + 1)),
+        ];
 
         return (
           <div className="space-y-4">
@@ -2926,28 +2933,58 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 text-center font-bold text-slate-800">
-                      <th rowSpan={2} className="border border-slate-300 p-2">Mã đơn vị</th>
-                      <th rowSpan={2} className="min-w-[180px] border border-slate-300 p-2">Tên đơn vị</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Tổng số thẻ</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Số tiền thực thu năm {y1}</th>
-                      <th colSpan={2} className="border border-slate-300 p-2">HSD dưới 06 tháng</th>
-                      <th colSpan={2} className="border border-slate-300 p-2">HSD từ 06 đến dưới 12 tháng</th>
-                      <th colSpan={2} className="border border-slate-300 p-2">HSD từ 12 tháng trở lên</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Điều chỉnh thù lao (≥12 tháng)</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Thù lao phải chi năm {y1}</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Thù lao đã chi</th>
-                      <th rowSpan={2} className="border border-slate-300 p-2">Thù lao còn phải chi</th>
+                      <th rowSpan={topRowSpan} className="border border-slate-300 p-2">Mã đơn vị</th>
+                      <th rowSpan={topRowSpan} className="min-w-[180px] border border-slate-300 p-2">Tên đơn vị</th>
+                      <th colSpan={chiColSpan} className="border border-slate-300 bg-indigo-50 p-2 text-indigo-950">
+                        Phần chi thù lao
+                      </th>
+                      <th colSpan={thuHoiColSpan} className="border border-slate-300 bg-rose-50 p-2 text-rose-950">
+                        Phần thu hồi thù lao
+                      </th>
+                      <th rowSpan={topRowSpan} className="border border-slate-300 p-2">Thù lao phải chi năm {y1}</th>
+                      <th rowSpan={topRowSpan} className="border border-slate-300 p-2">Thù lao đã chi</th>
+                      <th rowSpan={topRowSpan} className="border border-slate-300 p-2">Thù lao còn phải chi</th>
                     </tr>
                     <tr className="bg-slate-50 text-center font-bold text-slate-700">
-                      <th className="border border-slate-300 p-1.5">Số thẻ</th>
-                      <th className="border border-slate-300 p-1.5">Số tiền thực thu</th>
-                      <th className="border border-slate-300 p-1.5">Số thẻ</th>
-                      <th className="border border-slate-300 p-1.5">Số tiền thực thu</th>
-                      <th className="border border-slate-300 p-1.5">Số thẻ</th>
-                      <th className="border border-slate-300 p-1.5">Số tiền thực thu</th>
+                      <th rowSpan={subRowSpan} className="border border-slate-300 p-1.5">Tổng số thẻ</th>
+                      <th rowSpan={subRowSpan} className="border border-slate-300 p-1.5">Tổng số tiền thu</th>
+                      <th rowSpan={subRowSpan} className="border border-slate-300 p-1.5">Tổng chi thù lao</th>
+                      {chiRates.map((rate) => (
+                        <th key={`u-chi-h-${rate.key}`} colSpan={3} className="border border-slate-300 bg-indigo-50/50 p-1.5">
+                          Tỷ lệ {rate.label}
+                        </th>
+                      ))}
+                      <th rowSpan={subRowSpan} className="border border-slate-300 bg-rose-50/50 p-1.5 text-rose-900">
+                        Tổng tiền hoàn trả
+                      </th>
+                      <th rowSpan={subRowSpan} className="border border-slate-300 bg-rose-50/50 p-1.5 text-rose-900">
+                        Tổng thù lao thu hồi
+                      </th>
+                      {thuHoiRates.map((rate) => (
+                        <th key={`u-th-h-${rate.key}`} colSpan={2} className="border border-slate-300 bg-rose-50/50 p-1.5 text-rose-900">
+                          Tỷ lệ {rate.label}
+                        </th>
+                      ))}
                     </tr>
+                    {hasSubRates && (
+                      <tr className="bg-slate-50 text-center font-semibold text-slate-700">
+                        {chiRates.flatMap((rate) => [
+                          <th key={`u-chi-the-${rate.key}`} className="border border-slate-300 p-1.5">Số thẻ</th>,
+                          <th key={`u-chi-thu-${rate.key}`} className="border border-slate-300 p-1.5">Số thu</th>,
+                          <th key={`u-chi-tl-${rate.key}`} className="border border-slate-300 p-1.5">Số chi thù lao</th>,
+                        ])}
+                        {thuHoiRates.flatMap((rate) => [
+                          <th key={`u-th-ht-${rate.key}`} className="border border-slate-300 bg-rose-50/30 p-1.5 text-rose-900">
+                            Tiền hoàn trả
+                          </th>,
+                          <th key={`u-th-tl-${rate.key}`} className="border border-slate-300 bg-rose-50/30 p-1.5 text-rose-900">
+                            Thù lao thu hồi
+                          </th>,
+                        ])}
+                      </tr>
+                    )}
                     <tr className="bg-slate-100 text-center text-[11px] font-semibold text-slate-600">
-                      {['B','C','1=3+5+7','2=4+6+8','3','4','5','6','7','8','9','10','11','12=10-11'].map((c, i) => (
+                      {colCodes.map((c, i) => (
                         <th key={i} className="border border-slate-300 px-1.5 py-1">{c}</th>
                       ))}
                     </tr>
@@ -2960,18 +2997,45 @@ export function UnitDetailPage({ maDonVi, onBack }: UnitDetailPageProps) {
                       <td className="border border-slate-200 p-2 text-left font-medium text-slate-900">
                         {liveTenDonVi}
                       </td>
-                      <td className="border border-slate-200 p-2 text-right font-semibold">{formatCurrency(tongTheTl, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right font-semibold">{formatCurrency(tongThuTl, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhungDuoi6.soThe, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhungDuoi6.tienThucThu, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhung6Den11.soThe, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhung6Den11.tienThucThu, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhungTu12.soThe, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoKhungTu12.tienThucThu, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right text-slate-500">0</td>
-                      <td className="border border-slate-200 p-2 text-right font-bold text-slate-900">{formatCurrency(summary.thuLaoPhaiChi, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(summary.thuLaoDaChi, sep)}</td>
-                      <td className="border border-slate-200 p-2 text-right font-bold text-slate-900">{formatCurrency(summary.thuLaoConPhaiChi, sep)}</td>
+                      <td className="border border-slate-200 p-2 text-right font-semibold">{formatCurrency(tlRow.tongSoThe, sep)}</td>
+                      <td className="border border-slate-200 p-2 text-right font-semibold">{formatCurrency(tlRow.tongTienThu, sep)}</td>
+                      <td className="border border-slate-200 p-2 text-right font-semibold text-indigo-900">
+                        {formatCurrency(tlRow.tongChiThuLao, sep)}
+                      </td>
+                      {chiRates.flatMap((rate) => {
+                        const c = tlRow.chiByRate[rate.key];
+                        return [
+                          <td key={`u-c-the-${rate.key}`} className="border border-slate-200 p-2 text-right">
+                            {formatCurrency(c?.soThe ?? 0, sep)}
+                          </td>,
+                          <td key={`u-c-thu-${rate.key}`} className="border border-slate-200 p-2 text-right">
+                            {formatCurrency(c?.soTienThu ?? 0, sep)}
+                          </td>,
+                          <td key={`u-c-tl-${rate.key}`} className="border border-slate-200 p-2 text-right font-medium">
+                            {formatCurrency(c?.soChiThuLao ?? 0, sep)}
+                          </td>,
+                        ];
+                      })}
+                      <td className="border border-slate-200 bg-rose-50/20 p-2 text-right font-semibold text-rose-800">
+                        {formatCurrency(tlRow.tongTienHoanTra, sep)}
+                      </td>
+                      <td className="border border-slate-200 bg-rose-50/20 p-2 text-right font-semibold text-rose-800">
+                        {formatCurrency(tlRow.tongThuHoiThuLao, sep)}
+                      </td>
+                      {thuHoiRates.flatMap((rate) => {
+                        const c = tlRow.thuHoiByRate[rate.key];
+                        return [
+                          <td key={`u-th-ht-${rate.key}`} className="border border-slate-200 bg-rose-50/20 p-2 text-right">
+                            {formatCurrency(c?.soTienHoanTra ?? 0, sep)}
+                          </td>,
+                          <td key={`u-th-tl-${rate.key}`} className="border border-slate-200 bg-rose-50/20 p-2 text-right font-medium text-rose-800">
+                            {formatCurrency(c?.soThuHoiThuLao ?? 0, sep)}
+                          </td>,
+                        ];
+                      })}
+                      <td className="border border-slate-200 p-2 text-right font-bold text-slate-900">{formatCurrency(tlRow.phaiChi, sep)}</td>
+                      <td className="border border-slate-200 p-2 text-right">{formatCurrency(tlRow.daChi, sep)}</td>
+                      <td className="border border-slate-200 p-2 text-right font-bold text-slate-900">{formatCurrency(tlRow.conPhaiChi, sep)}</td>
                     </tr>
                   </tbody>
                 </table>

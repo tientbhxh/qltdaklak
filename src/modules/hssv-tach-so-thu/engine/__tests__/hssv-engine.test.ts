@@ -702,7 +702,8 @@ describe('5. Logic Đối chiếu C12-TS, Override 2 cấp, Kết chuyển năm 
     expect(reports.bangTach.rows).toHaveLength(1);
     expect(reports.csskbd.rows).toHaveLength(1);
     expect(reports.thuLao.rows).toHaveLength(1);
-    expect(reports.thuLao.rows[0]?.dieuChinh12Thang).toBe(0);
+    expect(reports.thuLao.rows[0]?.phaiChi).toBe(summary.thuLaoPhaiChi);
+    expect(reports.thuLao.rows[0]?.tongChiThuLao).toBe(summary.thuLaoPhaiChi);
     expect(reports.c12Reconcile).toHaveLength(1);
     expect(reports.d11Reconcile).toHaveLength(1); // Đợt 2025.10.1 chỉ có trên PS
   });
